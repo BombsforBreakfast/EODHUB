@@ -8,6 +8,7 @@ import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
 import { getAccessToken, getSupabaseSession, supabase } from "../lib/lib/supabaseClient";
 import { useAuth } from "../lib/auth/AuthProvider";
+import { isProposalReviewer } from "../lib/auth/proposalReviewer";
 import { clearNativeOAuthCompleting } from "../lib/auth/sessionState";
 import { useTheme } from "../lib/ThemeContext";
 import { useToast } from "../components/toast/ToastProvider";
@@ -7656,6 +7657,7 @@ export default function HomePage() {
           />
 
           <div
+            hidden={isProposalReviewer(authUser)}
             style={{
               marginTop: 0,
               marginBottom: FEED_POST_LIST_GAP,

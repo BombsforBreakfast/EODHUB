@@ -4,6 +4,7 @@ import { getRequestCountryCode, isDeniedGeoCountry } from "@/app/lib/geoAccess";
 import { RENTAL_ROLE, RENTAL_PORTAL, bearerClaimsRental, rentalApiAllowed } from "@/app/lib/rentals/provider";
 import { TICKETING_ROLE, TICKETING_ROOT, bearerClaimsTicketing, ticketingApiAllowed } from "@/app/lib/ticketing/access";
 import { accountApiAllowed,isPortalOnlyIdentity,PORTAL_ROLE } from "@/app/lib/account/access";
+import { isProposalReviewer, proposalCanBrowseApi } from "@/app/lib/auth/proposalReviewer";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -56,6 +57,29 @@ function hasSupabaseAuthCookies(request: NextRequest): boolean {
   return request.cookies.getAll().some((cookie) => cookie.name.includes("-auth-token"));
 }
 
+function tokenClaimsProposalReviewer(token: string | undefined): boolean {
+  if (!token) return false;
+  try {
+    const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+    return isProposalReviewer(claims);
+  } catch {
+    return false;
+  }
+}
+
+async function isProposalApiRequest(request: NextRequest): Promise<boolean> {
+  // Claims are used only to deny access. Each route still validates its own credentials.
+  const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (tokenClaimsProposalReviewer(bearer)) return true;
+  if (!supabaseUrl || !supabaseKey || !hasSupabaseAuthCookies(request)) return false;
+
+  const client = createServerClient(supabaseUrl, supabaseKey, {
+    cookies: { getAll: () => request.cookies.getAll(), setAll: () => {} },
+  });
+  const { data } = await client.auth.getSession();
+  return tokenClaimsProposalReviewer(data.session?.access_token);
+}
+
 function geoBlockResponse(request: NextRequest): NextResponse {
   const path = request.nextUrl.pathname;
   if (path.startsWith("/api/")) {
@@ -86,8 +110,11 @@ export async function proxy(request: NextRequest) {
   }
 
   // API routes handle their own auth; after geo check, pass through.
-  if (path.startsWith("/api/job-report/")) return NextResponse.next();
   if (path.startsWith("/api/")) {
+    if (!proposalCanBrowseApi(path, request.method) && await isProposalApiRequest(request)) {
+      return NextResponse.json({ error: "Proposal access is read-only." }, { status: 403 });
+    }
+    if (path.startsWith("/api/job-report/")) return NextResponse.next();
     const shared=process.env.NEXT_PUBLIC_SHARED_PORTAL_AUTH_ENABLED==="1" || process.env.SHARED_PORTAL_AUTH_ENABLED==="1";
     if(!accountApiAllowed(path) && !rentalApiAllowed(path,request.method) && !ticketingApiAllowed(path)){
       let role:string|undefined;

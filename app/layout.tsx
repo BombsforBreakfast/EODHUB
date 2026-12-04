@@ -13,6 +13,7 @@ import { MemorialNavModalProvider } from "./components/memorial/MemorialNavModal
 import BugReportGate from "./components/BugReportGate";
 import NativeShellBridge from "./components/NativeShellBridge";
 import { OnlinePresenceProvider } from "./components/OnlinePresenceProvider";
+import ProposalReviewerBanner from "./components/ProposalReviewerBanner";
 import { ChatroomSheetProvider } from "./components/ChatroomSheetContext";
 import ChatroomPeekSheetHost from "./components/ChatroomPeekSheetHost";
 import { ToastProvider } from "./components/toast/ToastProvider";
@@ -119,6 +120,7 @@ export default function RootLayout({
                   }),
                 }}
               />
+              <ProposalReviewerBanner />
               {children}
               <ChatroomPeekSheetHost />
               <footer

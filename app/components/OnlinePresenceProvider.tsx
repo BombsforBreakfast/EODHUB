@@ -6,6 +6,7 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "../lib/lib/supabaseClient";
 import { useAuth } from "../lib/auth/AuthProvider";
+import { isProposalReviewer } from "../lib/auth/proposalReviewer";
 import { hasFullPlatformAccess } from "../lib/verificationAccess";
 import { fetchViewerProfileCached } from "../lib/queries/viewerProfile";
 
@@ -78,7 +79,7 @@ export function OnlinePresenceProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
 
       broadcastSelf =
-        !!profile && hasFullPlatformAccess(profile) && profile.privacy_show_online !== false;
+        !isProposalReviewer(user) && !!profile && hasFullPlatformAccess(profile) && profile.privacy_show_online !== false;
 
       channel = supabase.channel(PRESENCE_CHANNEL, {
         config: { presence: { key: currentUserId } },
