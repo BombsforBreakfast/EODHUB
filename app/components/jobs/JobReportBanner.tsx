@@ -8,7 +8,7 @@ import { JOB_REPORT_PATH, JOB_REPORT_PRICE_CENTS } from "../../lib/jobReport";
 import styles from "./JobReportBanner.module.css";
 import { useTheme } from "../../lib/ThemeContext";
 
-export default function JobReportBanner({ userId }: { userId: string }) {
+export default function JobReportBanner({ userId, compact = false }: { userId: string; compact?: boolean }) {
   const { t, isDark } = useTheme();
   const { data: action } = useQuery({
     queryKey: ["job-report-offer", userId],
@@ -50,6 +50,25 @@ export default function JobReportBanner({ userId }: { userId: string }) {
   const managing = action === "manage";
   const href = managing ? JOB_REPORT_PATH + "/manage" : JOB_REPORT_PATH;
   if (!action) return null;
+  if (compact) {
+    if (hidden || managing) return null;
+    return (
+      <a
+        className={styles.feed}
+        href={href}
+        style={{
+          color: accent,
+          background: isDark ? "#17212c" : "#f0f7ff",
+          borderColor: isDark ? "#304356" : "#c4d8ed",
+        }}
+      >
+        <Mail size={16} aria-hidden />
+        <span>Get EOD jobs by email daily</span>
+        <strong>${(JOB_REPORT_PRICE_CENTS / 100).toFixed(2)}/mo</strong>
+        <ArrowRight size={15} aria-hidden />
+      </a>
+    );
+  }
   if (hidden || managing)
     return (
       <a

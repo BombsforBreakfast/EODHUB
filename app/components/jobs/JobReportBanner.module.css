@@ -80,3 +80,31 @@
     padding: 9px;
   }
 }
+
+.feed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.feed strong {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.feed svg {
+  flex-shrink: 0;
+}
+
+.feed:hover span,
+.feed:focus-visible span {
+  text-decoration: underline;
+}

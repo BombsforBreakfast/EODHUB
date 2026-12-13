@@ -48,6 +48,8 @@ import JobCardActions from "../components/jobs/JobCardActions";
 import JobFeedCard from "../components/jobs/JobFeedCard";
 import FeedDiscoverMembersStrip from "../components/FeedDiscoverMembersStrip";
 import EventFeedActions from "../components/EventFeedActions";
+import JobReportBanner from "../components/jobs/JobReportBanner";
+import { WebSupportOnly } from "../components/support/HubSupportProvider";
 import JobFeedActions, { isJobShareFeedPost } from "../components/JobFeedActions";
 import { ExternalSiteLink } from "../components/ExternalSiteEmbedModal";
 import EventAttendeeAvatarRows from "../components/events/EventAttendeeAvatarRows";
@@ -9003,6 +9005,15 @@ export default function HomePage() {
                         }
                         return null;
                       })()}
+
+                      {/* Official Job of the Day shares carry one uploaded flyer. */}
+                      {userId && post.content_type === "job_post" && post.og_url &&
+                        (post.post_as_user_id || post.authorIsPureAdmin) && !post.system_generated &&
+                        post.image_urls.length === 1 && post.image_urls[0] && (
+                          <WebSupportOnly>
+                            <JobReportBanner key={userId} userId={userId} compact />
+                          </WebSupportOnly>
+                        )}
                     </>
                   )}
 
