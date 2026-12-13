@@ -1,3 +1,4 @@
+import { startAdvance,checkAdvance } from "@/app/lib/rentals/advance.server";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { NextRequest } from "next/server";
@@ -75,6 +76,19 @@ export async function POST(request: NextRequest) {
     if (!property) throw new RentalError("Property not found.", 404);
     const row = property as PropertyRow;
     if (row.delisted_at) throw new RentalError("This property has been delisted. Contact EOD-HUB about its review or refund.",403);
+    if(body.action==="check_advance" || body.action==="cancel_advance"){
+      if(!row.advance_pending)return rentalJson({ok:true});
+      return rentalJson({url:await checkAdvance(db,row,body.action==="cancel_advance")});
+    }
+    if(body.action==="advance"){
+      if(!provider.stripe_customer_id || body.consent!==true || provider.status!=="approved" || provider.delisted_at)
+        throw new RentalError("Review the next term and authorize payment first.");
+      const risk=await db.from("rental_billing_cases").select("id").eq("property_id",id).neq("status","resolved").limit(1);
+      checkDb(risk.error);
+      if(risk.data?.length)throw new RentalError("Resolve the listing billing review before paying.");
+      return rentalJson({url:await startAdvance(db,row,provider.stripe_customer_id,
+        rentalPortalOrigin(process.env,new URL(request.url).origin),row.plan,[row.id])});
+    }
     if (body.action === "availability") {
       const status = z.enum(["available-now", "pending", "unavailable"]).parse(body.status);
       const date = body.date ? z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(body.date) : null;
@@ -89,6 +103,13 @@ export async function POST(request: NextRequest) {
         if (["canceled","incomplete_expired"].includes(sub.status)) throw new RentalError("This subscription has ended. Use the cart to submit a new listing term.");
         const enable=body.action === "enable_renewal";
         if(enable && (body.consent!==true || sub.status!=="active"))throw new RentalError("Authorize automatic renewal of an active subscription.");
+        if(enable){
+          if(row.advance_paid?.subscription===sub.id)throw new RentalError("The next term has already been paid.");
+          const claim=await db.from("rental_properties").update({auto_renew:true}).eq("id",id)
+            .eq("paid_until",row.paid_until).is("advance_pending",null).select("id");
+          checkDb(claim.error);
+          if(!claim.data?.length)throw new RentalError("Refresh and check your payment first.",409);
+        }
         const updated=await stripe.subscriptions.update(sub.id, { cancel_at_period_end: !enable });
         checkDb((await db.from("rental_properties").update({ auto_renew: enable, updated_at:new Date().toISOString(), ...(enable?{renewal_consent_at:new Date().toISOString(),renewal_consent_version:RENTAL_COMMITMENT_VERSION}:{}) }).eq("id", id).eq("provider_id", provider.user_id)).error);
         await renewalChoiceEmail(db,row,updated);await drainBillingEmails(db);

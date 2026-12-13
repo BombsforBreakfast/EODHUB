@@ -5,6 +5,7 @@ import { rentalStripe, rentalBillingReady, syncRentalSubscription } from "@/app/
 import { annualReminderEmail,drainBillingEmails,expireBillingCase,openBillingCase } from "@/app/lib/rentals/billing-notifications.server";
 import {processDelisting} from "@/app/lib/rentals/delisting.server";
 import type {Delisting} from "@/app/lib/rentals/delisting";
+import { reconcileAdvances } from "@/app/lib/rentals/advance.server";
 import { reconcileBundles } from "@/app/lib/rentals/bundle.server";
 export const dynamic="force-dynamic";
 export async function GET(request:NextRequest){
@@ -29,8 +30,9 @@ export async function GET(request:NextRequest){
       const sent=await rentalAdminEmail("Campaign reports due",`${due.data.length} rental campaigns have reached 30 days. Unpin the Facebook placements and upload the final reports in Admin → Rentals.`);
       if(sent)checkDb((await db.from("rental_campaigns").update({report_alerted_at:now}).in("id",due.data.map(c=>c.id))).error);
     }
-    const annual=await db.from("rental_properties").select("*").eq("plan","annual").is("delisted_at",null).gt("paid_until",now).lte("paid_until",new Date(Date.now()+30*86400000).toISOString());checkDb(annual.error);
-    for(const row of annual.data??[])await annualReminderEmail(db,row);
+    await reconcileAdvances(db);
+    const upcoming=await db.from("rental_properties").select("*").is("delisted_at",null).gt("paid_until",now).lte("paid_until",new Date(Date.now()+30*86400000).toISOString());checkDb(upcoming.error);
+    for(const row of upcoming.data??[])await annualReminderEmail(db,row);
     // Reconcile ended terms even if a webhook was delayed. Grace is anchored to
     // the original paid-through date, so job retries never extend the window.
     const ended=await db.from("rental_properties").select("*").in("payment_status",["canceled","unpaid"]).is("delisted_at",null).lte("paid_until",now);checkDb(ended.error);

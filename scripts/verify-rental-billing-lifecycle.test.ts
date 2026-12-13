@@ -6,6 +6,7 @@ import {listingHasPaidAccess} from "../app/lib/rentals/provider";
 import {annualReminderWindow,billingDeadline,rentalNeedsNewTerm,type BillingCase} from "../app/lib/rentals/billing-lifecycle";
 import {annualReminderEmail,drainBillingEmails,expireBillingCase,openBillingCase,paidInvoiceEmail,resolveBillingCases} from "../app/lib/rentals/billing-notifications.server";
 import {handleRentalStripeEvent,syncRentalSubscription} from "../app/lib/rentals/billing.server";
+import {startAdvance,settleAdvance} from "../app/lib/rentals/advance.server";
 import {database} from "./rental-billing-fixture";
 
 delete process.env.RESEND_API_KEY;
@@ -42,6 +43,30 @@ test("payment recovery clears payment cases but retains unrelated disputes",asyn
   for(const kind of ["payment_failed","dispute"] as const)await openBillingCase(db,row,{incident_key:kind,kind,stripe_object_id:kind,subscription_id:"sub_local_only",detail:kind,started:now});
   await syncRentalSubscription(db,subscription(row),{} as Stripe);
   assert.equal(tables.rental_billing_cases.find(c=>c.kind==="payment_failed")?.status,"resolved");assert.equal(tables.rental_billing_cases.find(c=>c.kind==="dispute")?.status,"open");assert.equal(tables.rental_properties[0].billing_hold_until,billingDeadline(now));
+});
+test("individual advance payment survives cancellation of the previous subscription",async()=>{
+  const paid_until=new Date(Date.now()+86400000*4).toISOString();
+  const row=property({auto_renew:false,paid_until}),{db,tables}=database(row);
+  const sub=subscription(row,{cancel_at_period_end:true});
+  let session:Stripe.Checkout.Session;
+  const stripe={subscriptions:{retrieve:async()=>sub},checkout:{sessions:{create:async(p:Stripe.Checkout.SessionCreateParams)=>{
+    session={id:"cs_1",mode:p.mode,customer:p.customer,metadata:p.metadata,currency:"usd",amount_subtotal:1000,status:"complete",payment_status:"paid"} as Stripe.Checkout.Session;
+    return session;
+  }}}} as unknown as Stripe;
+  await startAdvance(db,row,"cus_local_only","https://example.org","monthly",[row.id],stripe);
+  await settleAdvance(db,session!,stripe);
+  const extended=tables.rental_properties[0].paid_until;
+  assert.ok(Date.parse(extended)>Date.parse(paid_until));
+  await syncRentalSubscription(db,{...sub,status:"canceled"},stripe);
+  assert.equal(tables.rental_properties[0].paid_until,extended);
+  assert.equal(tables.rental_billing_emails.length,1);
+});
+test("monthly renewal prompts start seven days out, once only, and distinguish automatic collection",async()=>{
+  for(const auto_renew of [false,true]){
+    const row=property({auto_renew}),{db,tables}=database(row);
+    for(const days of [8,7,6]){await annualReminderEmail(db,row,Date.parse(end)-days*86400000);assert.equal(tables.rental_billing_emails.length,days===8?0:1);}
+    assert.match(tables.rental_billing_emails[0].message,auto_renew?/No payment is needed/:/Pay next month/);
+  }
 });
 test("annual reminders cover both renewal choices, have two windows, and send once per window",async()=>{
   const row=property({plan:"annual",auto_renew:false}),{db,tables}=database(row);

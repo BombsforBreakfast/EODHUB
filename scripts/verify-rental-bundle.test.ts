@@ -2,14 +2,66 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { startAdvance,settleAdvance } from "../app/lib/rentals/advance.server";
+import { canAdvance,nextTermEnd } from "../app/lib/rentals/advance";
 import { bundleVisible,bundleListingVisible,bundleQuote,bundleCheckoutAllowed,bundleReminder,type RentalBundle } from "../app/lib/rentals/bundle";
 import { bundleCheckout,syncBundle,confirmBundleCheckout,ownerBundle } from "../app/lib/rentals/bundle.server";
 const now=Date.parse("2026-11-12T15:00:00Z"),end="2026-11-21T04:59:59Z";
 function bundle(extra:Partial<RentalBundle>={}):RentalBundle{return {id:"11111111-1111-4111-8111-111111111111",owner_slug:"synthetic",user_id:"22222222-2222-4222-8222-222222222222",full_name:"Synthetic Owner",email:"synthetic@example.com",listing_ids:["one","two","three"],annual_cents:20000,monthly_cents:2500,plan:"annual",checkout_plan:"annual",approved_at:"2026-10-20T18:52:00Z",campaign_started_at:"2026-10-21T20:38:00Z",complimentary_until:end,campaign_metrics:{},stripe_customer_id:"cus_local",stripe_subscription_id:null,stripe_checkout_id:null,checkout_attempt:"33333333-3333-4333-8333-333333333333",checkout_pending:false,checkout_auto_renew:false,auto_renew:false,payment_status:"unpaid",paid_until:null,risk_hold_until:null,terms_accepted_at:null,terms_version:null,invitation_sent_at:"2026-11-12T14:00:00Z",...extra};}
 type Row=Record<string,unknown>;
 function database(initial:RentalBundle){const rows:Record<string,Row[]>={rental_legacy_bundles:[structuredClone(initial) as unknown as Row],rental_billing_emails:[]};
- const db={from(table:string){const filters:((r:Row)=>boolean)[]=[];let patch:Row|undefined,upsert:Row|undefined;const q={select(){return q;},eq(k:string,v:unknown){filters.push(r=>r[k]===v);return q;},update(p:Row){patch=p;return q;},upsert(p:Row){upsert=p;return q;},maybeSingle(){return execute(true);},single(){return execute(true);},then(resolve:(r:unknown)=>void,reject:(e:unknown)=>void){return execute(false).then(resolve,reject);}};async function execute(single:boolean){if(upsert&&!rows[table].some(r=>r.message_key===upsert!.message_key))rows[table].push(upsert);const matched=rows[table].filter(r=>filters.every(f=>f(r)));if(patch)for(const r of matched)Object.assign(r,patch);return{data:single?matched[0]??null:matched,error:null};}return q;}} as unknown as SupabaseClient;return{db,rows,current:()=>rows.rental_legacy_bundles[0] as unknown as RentalBundle};}
+ const db={from(table:string){const filters:((r:Row)=>boolean)[]=[];let patch:Row|undefined,upsert:Row|undefined;const q={select(){return q;},is(k:string,v:unknown){filters.push(r=>(r[k]??null)===v);return q;},eq(k:string,v:unknown){filters.push(r=>k==="advance_pending->>attempt"?(r.advance_pending as {attempt:string})?.attempt===v:r[k]===v);return q;},update(p:Row){patch=p;return q;},upsert(p:Row){upsert=p;return q;},maybeSingle(){return execute(true);},single(){return execute(true);},then(resolve:(r:unknown)=>void,reject:(e:unknown)=>void){return execute(false).then(resolve,reject);}};async function execute(single:boolean){if(upsert&&!rows[table].some(r=>r.message_key===upsert!.message_key))rows[table].push(upsert);const matched=rows[table].filter(r=>filters.every(f=>f(r)));if(patch)for(const r of matched)Object.assign(r,patch);return{data:single?matched[0]??null:matched,error:null};}return q;}} as unknown as SupabaseClient;return{db,rows,current:()=>rows.rental_legacy_bundles[0] as unknown as RentalBundle};}
 function subscription(extra:Record<string,unknown>={}):Stripe.Subscription{return {id:"sub_local",created:now/1000,customer:"cus_local",status:"active",metadata:{billing_subject:"eod_rental_bundle",rental_bundle_id:bundle().id,auto_renew:"false",plan:"annual"},cancel_at_period_end:false,items:{data:[{quantity:1,current_period_end:Date.parse("2027-11-12T15:00:00Z")/1000,price:{unit_amount:20000,currency:"usd",recurring:{interval:"year",interval_count:1}}}]},latest_invoice:{id:"in_local",status:"paid",amount_paid:20000,currency:"usd"},...extra} as unknown as Stripe.Subscription;}
+test("a completed checkout for an ended two-property subscription allows one home at $10",async()=>{
+ const f=database(bundle({payment_status:"canceled",stripe_subscription_id:"sub_old",stripe_checkout_id:"cs_old",
+   listing_ids:["home","condo"],available_listing_ids:["home","condo","condo2"],checkout_listing_ids:["home"],
+   paid_until:new Date(Date.now()-1000).toISOString(),plan:"monthly",stripe_product_id:"prod_old"}));
+ let params:Stripe.Checkout.SessionCreateParams|undefined;
+ const stripe={subscriptions:{retrieve:async()=>({status:"canceled"})},checkout:{sessions:{
+   retrieve:async()=>({status:"complete",subscription:"sub_old"}),
+   create:async(p:Stripe.Checkout.SessionCreateParams)=>{params=p;return{id:"cs_new",url:"checkout"};}
+ }}} as unknown as Stripe;
+ await bundleCheckout(f.db,f.current(),false,"monthly","https://example.org",stripe,["home"]);
+ assert.equal(params?.line_items?.[0].quantity,1);
+ assert.equal(params?.line_items?.[0].price_data?.unit_amount,1000);
+ assert.equal(params?.subscription_data?.metadata?.listing_ids,'["home"]');
+});
+test("manual renewal opens seven days early and clamps short months",()=>{
+ const b=bundle({paid_until:end,stripe_subscription_id:"sub_old",payment_status:"active"});
+ const start=Date.parse(end)-7*86400000;
+ assert.equal(canAdvance(b,start-1),false);
+ assert.equal(canAdvance(b,start),true);
+ for(const block of [{auto_renew:true},{risk_hold_until:end},{payment_status:"past_due"}])assert.equal(canAdvance({...b,...block},start),false);
+ assert.equal(nextTermEnd("2026-12-13T13:48:07Z","monthly"),"2027-01-13T13:48:07.000Z");
+ assert.equal(nextTermEnd("2027-01-31T13:48:07Z","monthly"),"2027-02-28T13:48:07.000Z");
+ assert.equal(nextTermEnd("2028-02-29T13:48:07Z","annual"),"2029-02-28T13:48:07.000Z");
+});
+test("advance payment keeps both homes to the boundary, then just the chosen house, even after retries",async()=>{
+ const boundary=Math.floor(Date.now()/1000)+86400*4,start=new Date(boundary*1000).toISOString();
+ const f=database(bundle({listing_ids:["home","condo"],available_listing_ids:["home","condo","other"],checkout_listing_ids:["home"],
+   stripe_subscription_id:"sub_local",payment_status:"active",paid_until:start,plan:"monthly"}));
+ const sub=subscription({cancel_at_period_end:true,metadata:{billing_subject:"eod_rental_bundle",rental_bundle_id:f.current().id,auto_renew:"false",plan:"monthly",listing_ids:'["home","condo"]'}});
+ sub.items.data[0].current_period_end=boundary;
+ sub.items.data[0].price.unit_amount=1000;sub.items.data[0].quantity=2;sub.items.data[0].price.recurring!.interval="month";
+ let session:Stripe.Checkout.Session;
+ const stripe={subscriptions:{retrieve:async()=>sub},checkout:{sessions:{create:async(p:Stripe.Checkout.SessionCreateParams)=>{
+   assert.equal(p.mode,"payment");assert.equal(p.line_items?.[0].price_data?.unit_amount,1000);
+   session={id:"cs_next",mode:p.mode,customer:p.customer,metadata:p.metadata,currency:"usd",amount_subtotal:1000,status:"complete",payment_status:"unpaid"} as Stripe.Checkout.Session;return session;
+ }}}} as unknown as Stripe;
+ const stale=structuredClone(f.current());
+ await startAdvance(f.db,f.current(),"cus_local","https://example.org","monthly",["home"],stripe);
+ await assert.rejects(()=>startAdvance(f.db,stale,"cus_local","https://example.org","monthly",["home"],stripe),/changed/);
+ await settleAdvance(f.db,session!,stripe);assert.equal(f.current().paid_until,start);
+ session!.payment_status="paid";
+ await assert.rejects(()=>settleAdvance(f.db,{...session!,amount_subtotal:2000},stripe),/price/);
+ await settleAdvance(f.db,session!,stripe);await settleAdvance(f.db,session!,stripe);
+ await syncBundle(f.db,{...sub,status:"canceled"},stripe);
+ assert.equal(f.current().paid_until,nextTermEnd(start,"monthly"));
+ assert.equal(bundleListingVisible(f.current(),"condo",boundary*1000-1),true);
+ assert.equal(bundleListingVisible(f.current(),"condo",boundary*1000),false);
+ assert.equal(bundleListingVisible(f.current(),"home",boundary*1000),true);
+ assert.equal(f.rows.rental_billing_emails.length,1);
+});
 test("complimentary listings end after Nov 20 Eastern, and paid terms preserve access",()=>{assert.equal(bundleVisible(bundle(),Date.parse(end)-1),true);assert.equal(bundleVisible(bundle(),Date.parse(end)),false);assert.equal(bundleVisible(bundle({paid_until:"2027-11-12T15:00:00Z"}),Date.parse(end)+1),true);});
 test("an expired refund/dispute hold blocks both complimentary and paid access",()=>{assert.equal(bundleVisible(bundle({paid_until:"2027-11-12T15:00:00Z",risk_hold_until:end}),Date.parse(end)+1),false);});
 test("active or unresolved subscriptions cannot create another charge",()=>{assert.equal(bundleCheckoutAllowed(bundle(),now),true);for(const extra of [{paid_until:end},{risk_hold_until:end},{stripe_subscription_id:"sub_x",payment_status:"active"},{stripe_subscription_id:"sub_x",payment_status:"past_due"}])assert.equal(bundleCheckoutAllowed(bundle(extra),now),false);assert.equal(bundleCheckoutAllowed(bundle({stripe_subscription_id:"sub_x",payment_status:"canceled"}),now),true);});

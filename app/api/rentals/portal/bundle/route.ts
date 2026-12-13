@@ -1,3 +1,4 @@
+import { startAdvance,checkAdvance } from "@/app/lib/rentals/advance.server";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { accountActor,accountBody,accountWrite } from "@/app/lib/account/server";
@@ -7,7 +8,7 @@ import { rentalFailure,rentalJson,RentalError,rentalLimit,checkDb } from "@/app/
 import { rentalPortalOrigin } from "@/app/lib/rentals/origin.server";
 import { rentalStripe } from "@/app/lib/rentals/billing.server";
 import { randomUUID } from "node:crypto";
-import { BUNDLE_TERMS,bundleInventory,bundleSelection } from "@/app/lib/rentals/bundle";
+import { BUNDLE_TERMS,bundleInventory,bundleQuote } from "@/app/lib/rentals/bundle";
 export const dynamic="force-dynamic";
 async function actor(request:NextRequest){
   const a=await accountActor(request);
@@ -24,9 +25,22 @@ export async function POST(request:NextRequest){try{
   accountWrite(request);const {db,user,bundle}=await actor(request),body=await accountBody(request);
   await rentalLimit(db,request,`rental-bundle:${user.id}`,30);
   const origin=rentalPortalOrigin(process.env,new URL(request.url).origin);
+  if(body.action==="check_advance" || body.action==="cancel_advance"){
+    if(!bundle.advance_pending) return rentalJson({ok:true});
+    return rentalJson({url:await checkAdvance(db,bundle,body.action==="cancel_advance")});
+  }
   if(body.action==="checkout"){
     if(body.consent!==true||body.termsVersion!==BUNDLE_TERMS)throw new RentalError("Review and accept the bundle and provider terms.");
-    return rentalJson({url:await bundleCheckout(db,bundle,z.boolean().parse(body.autoRenew),z.enum(["monthly","annual"]).parse(body.plan),origin,undefined,body.listingIds===undefined?bundleSelection(bundle):z.array(z.string()).min(1).max(50).parse(body.listingIds))});
+    const selection=z.array(z.string()).min(1).max(50).parse(body.listingIds);
+    const plan=z.enum(["monthly","annual"]).parse(body.plan);
+    const renew=z.boolean().parse(body.autoRenew);
+    try { bundleQuote(bundle,selection); } catch { throw new RentalError("Choose properties from your own inventory."); }
+    const ids=bundleInventory(bundle).filter(id=>selection.includes(id));
+    if(body.advance===true){
+      if(renew||!bundle.stripe_customer_id)throw new RentalError("Advance payments are for one term only.");
+      return rentalJson({url:await startAdvance(db,bundle,bundle.stripe_customer_id,origin,plan,ids)});
+    }
+    return rentalJson({url:await bundleCheckout(db,bundle,renew,plan,origin,undefined,ids)});
   }
   if(body.action==="confirm_checkout"){
     await confirmBundleCheckout(db,bundle,z.string().regex(/^cs_/).parse(body.sessionId));return rentalJson({ok:true});
@@ -42,9 +56,15 @@ export async function POST(request:NextRequest){try{
   }
   if(body.action==="billing")return rentalJson({url:await bundleBilling(db,bundle,origin)});
   if(body.action==="renewal"){
-    if(body.consent!==true||!bundle.stripe_subscription_id||bundle.risk_hold_until)throw new RentalError("Review your active bundle and authorize the renewal choice.");
+    if(bundle.advance_pending||bundle.advance_paid?.subscription===bundle.stripe_subscription_id||body.consent!==true||!bundle.stripe_subscription_id||bundle.risk_hold_until)throw new RentalError("Review your active bundle and authorize the renewal choice.");
     const enabled=z.boolean().parse(body.enabled),stripe=rentalStripe(),sub=await stripe.subscriptions.retrieve(bundle.stripe_subscription_id);
     if(sub.status!=="active"||sub.customer!==bundle.stripe_customer_id)throw new RentalError("This subscription cannot change renewal. Open Manage billing.");
+    if(enabled){
+      const claim=await db.from("rental_legacy_bundles").update({auto_renew:true}).eq("id",bundle.id)
+        .eq("paid_until",bundle.paid_until).is("advance_pending",null).select("id");
+      checkDb(claim.error);
+      if(!claim.data?.length)throw new RentalError("Refresh and check your payment first.",409);
+    }
     await stripe.subscriptions.update(sub.id,{metadata:{auto_renew:enabled?"true":"false"},cancel_at_period_end:!enabled});
     checkDb((await db.from("rental_legacy_bundles").update({auto_renew:enabled}).eq("id",bundle.id)).error);return rentalJson({ok:true});
   }

@@ -18,7 +18,7 @@ const subscriptionId=(v:Stripe.Invoice)=>typeof v.parent?.subscription_details?.
 const customerId=(v:string|{id:string}|null)=>typeof v==="string"?v:v?.id;
 const link=`https://eod-hub.com${BUNDLE_PATH}`;
 export async function bundleCheckout(db:SupabaseClient,b:RentalBundle,autoRenew:boolean,plan:"monthly"|"annual",origin:string,stripe=rentalStripe(),listingIds:string[]=bundleSelection(b)) {
-  if(!bundleCheckoutAllowed(b))throw new RentalError("Your bundle already has a paid term or needs billing review. Use Manage billing or contact hello@eod-hub.com.",409);
+  if(b.advance_pending||!bundleCheckoutAllowed(b))throw new RentalError("Your bundle already has a paid term or needs billing review. Use Manage billing or contact hello@eod-hub.com.",409);
   let pricing:ReturnType<typeof bundleQuote>;
   try{pricing=bundleQuote(b,listingIds);}catch{throw new RentalError("Choose at least one property from your account.");}
   const selected=bundleInventory(b).filter(id=>listingIds.includes(id));
@@ -33,7 +33,7 @@ export async function bundleCheckout(db:SupabaseClient,b:RentalBundle,autoRenew:
   }
   if(b.stripe_checkout_id){
     const previous=await stripe.checkout.sessions.retrieve(b.stripe_checkout_id);
-    if(previous.status==="complete")throw new RentalError("Your completed checkout is being confirmed. Refresh shortly; do not pay again.",409);
+    if(previous.status==="complete" && (!b.stripe_subscription_id || customerId(previous.subscription)!==b.stripe_subscription_id))throw new RentalError("Your completed checkout is being confirmed. Refresh shortly; do not pay again.",409);
     if(previous.status==="open"){
       if(!sameSelection||autoRenew!==b.checkout_auto_renew||plan!==b.checkout_plan)throw new RentalError("Finish or cancel your open Stripe checkout before changing the renewal choice.",409);
       return previous.url;
@@ -44,14 +44,13 @@ export async function bundleCheckout(db:SupabaseClient,b:RentalBundle,autoRenew:
     if(!sameSelection||autoRenew!==b.checkout_auto_renew||plan!==b.checkout_plan)throw new RentalError("Your checkout is being prepared. Retry with the same renewal choice.",409);
   }else{
     attempt=randomUUID();
-    const saved=await db.from("rental_legacy_bundles").update({checkout_pending:true,checkout_attempt:attempt,checkout_auto_renew:autoRenew,checkout_plan:plan,checkout_listing_ids:selected,stripe_checkout_id:null,terms_accepted_at:new Date().toISOString(),terms_version:BUNDLE_TERMS}).eq("id",b.id).eq("checkout_attempt",b.checkout_attempt).eq("checkout_pending",false).select("id");checkDb(saved.error);
+    const saved=await db.from("rental_legacy_bundles").update({checkout_pending:true,checkout_attempt:attempt,checkout_auto_renew:autoRenew,checkout_plan:plan,checkout_listing_ids:selected,stripe_checkout_id:null,terms_accepted_at:new Date().toISOString(),terms_version:BUNDLE_TERMS}).eq("id",b.id).eq("checkout_attempt",b.checkout_attempt).eq("checkout_pending",false).is("advance_pending",null).select("id");checkDb(saved.error);
     if(saved.data?.length!==1)throw new RentalError("Your checkout changed. Refresh and retry.",409);
   }
   const customer=b.stripe_customer_id??(await stripe.customers.create({email:b.email,name:b.full_name,metadata:{billing_subject:"eod_rental_bundle",rental_bundle_id:b.id}},{idempotencyKey:`rental-bundle-customer-${b.id}`})).id;
   checkDb((await db.from("rental_legacy_bundles").update({stripe_customer_id:customer}).eq("id",b.id)).error);
   // A separate product keeps bundle invoices distinct from individual listing fees.
   const product=b.stripe_product_id??(await stripe.products.create({name:"EOD-HUB rental property listings",tax_code:"txcd_10701000",metadata:{eod_rental_product:"legacy_bundle",rental_bundle_id:b.id}},{idempotencyKey:`rental-bundle-product-v2-${b.id}`})).id;
-  if(b.stripe_product_id)await stripe.products.update(product,{name:"EOD-HUB rental property listings"});
   checkDb((await db.from("rental_legacy_bundles").update({stripe_product_id:product}).eq("id",b.id)).error);
   const session=await stripe.checkout.sessions.create({
     mode:"subscription",customer,line_items:[{price_data:{currency:"usd",product,unit_amount:quote.unit,tax_behavior:"exclusive",recurring:{interval:plan==="annual"?"year":"month"}},quantity:quote.quantity}],
@@ -62,7 +61,7 @@ export async function bundleCheckout(db:SupabaseClient,b:RentalBundle,autoRenew:
     custom_text:{submit:{message:`One ${plan==="annual"?"annual":"monthly"} payment covers your ${selected.length} selected property listings. Listing access begins at purchase. Automatic renewal is ${autoRenew?"ON":"OFF; the subscription will be set to end after this paid term"}. Social campaigns are separate.`}},
     success_url:`${origin}${BUNDLE_PATH}?checkout={CHECKOUT_SESSION_ID}`,cancel_url:`${origin}${BUNDLE_PATH}?checkout=canceled`,
   },{idempotencyKey:`rental-bundle-checkout-${b.id}-${attempt}`});
-  checkDb((await db.from("rental_legacy_bundles").update({stripe_checkout_id:session.id,checkout_pending:false}).eq("id",b.id)).error);
+  checkDb((await db.from("rental_legacy_bundles").update({stripe_checkout_id:session.id,checkout_pending:false}).eq("id",b.id).eq("checkout_attempt",attempt)).error);
   return session.url;
 }
 export async function syncBundle(db:SupabaseClient,sub:Stripe.Subscription,stripe=rentalStripe()) {
@@ -88,13 +87,21 @@ export async function syncBundle(db:SupabaseClient,sub:Stripe.Subscription,strip
   const expected=sub.items.data.length===1&&item?.price.unit_amount===quote.unit&&item.price.currency==="usd"&&item.quantity===quote.quantity&&item.price.recurring?.interval===(plan==="annual"?"year":"month")&&item.price.recurring.interval_count===1;
   if(!expected)throw new RentalError("The bundle price requires administrator review.",409);
   const patch:Record<string,unknown>={plan,stripe_subscription_id:sub.id,payment_status:sub.status,auto_renew:!sub.cancel_at_period_end&&sub.status!=="canceled"};
+  if (b.advance_paid?.subscription === sub.id && item.current_period_end*1000 < Date.parse(b.advance_paid.end)) {
+    // The subscription still describes the old properties, even after it ends.
+    checkDb((await db.from("rental_legacy_bundles").update({payment_status:sub.status})
+      .eq("id",b.id).eq("stripe_subscription_id",sub.id)).error);
+    return true;
+  }
   if(invoice?.status==="paid"&&item.current_period_end){
     patch.listing_ids=listingIds;
     // Never shorten an already paid term because an older event arrived late.
     patch.paid_until=new Date(Math.max(Date.parse(b.paid_until??"")||0,item.current_period_end*1000)).toISOString();
-    await queueBillingEmail(db,`bundle-receipt:${invoice.id}`,b.email,`Your ${listingIds.length}-property listing plan is active`,`Hi ${b.full_name.split(" ")[0]},\n\nPayment confirmed: ${billingMoney(invoice.amount_paid,invoice.currency)}. Your ${listingIds.length} property listings are covered through ${billingDate(patch.paid_until as string)}.\n\nAutomatic renewal is ${patch.auto_renew?"on":"off"}. Your original social campaign still ends on November 20, 2026; additional social campaigns are separate.\n\nManage your properties and billing below. Questions? Reply to hello@eod-hub.com.`,link);
+    await queueBillingEmail(db,`bundle-receipt:${invoice.id}`,b.email,`Your ${listingIds.length}-property listing plan is active`,`Hi ${b.full_name.split(" ")[0]},\n\nPayment confirmed: ${billingMoney(invoice.amount_paid,invoice.currency)}. Your ${listingIds.length} property listings are covered through ${billingDate(patch.paid_until as string)}.\n\nAutomatic renewal is ${patch.auto_renew?"on":"off"}. Social campaigns are separate.\n\nManage your properties and billing below. Questions? Reply to hello@eod-hub.com.`,link);
   }
-  checkDb((await db.from("rental_legacy_bundles").update(patch).eq("id",b.id)).error);
+  let write=db.from("rental_legacy_bundles").update(patch).eq("id",b.id);
+  if(b.paid_until)write=write.eq("paid_until",b.paid_until);
+  checkDb((await write).error);
   return true;
 }
 export async function confirmBundleCheckout(db:SupabaseClient,b:RentalBundle,id:string,stripe=rentalStripe()) {
@@ -114,7 +121,7 @@ export async function bundleStripeEvent(db:SupabaseClient,event:Stripe.Event,str
     const session=object as Stripe.Checkout.Session;if(session.metadata?.billing_subject!=="eod_rental_bundle")return false;
     if(["checkout.session.completed","checkout.session.async_payment_succeeded"].includes(event.type)){
       const result=await db.from("rental_legacy_bundles").select("*").eq("id",session.metadata.rental_bundle_id).single();checkDb(result.error);
-      await confirmBundleCheckout(db,result.data as RentalBundle,session.id,stripe);
+      if(result.data?.stripe_checkout_id===session.id)await confirmBundleCheckout(db,result.data as RentalBundle,session.id,stripe);
     }
     return true;
   }
@@ -140,7 +147,7 @@ export async function bundleStripeEvent(db:SupabaseClient,event:Stripe.Event,str
     for await(const payment of stripe.invoicePayments.list({payment:{type:"payment_intent",payment_intent:intent},limit:100})){
       const invoice=typeof payment.invoice==="string"?await stripe.invoices.retrieve(payment.invoice):payment.invoice;
       if("deleted" in invoice && invoice.deleted)continue;
-      const id=subscriptionId(invoice as Stripe.Invoice);if(!id)continue;
+      const id=subscriptionId(invoice as Stripe.Invoice) || (invoice.metadata?.billing_subject==="rental_advance" && invoice.metadata.kind==="bundle" ? invoice.metadata.previous_subscription : null);if(!id)continue;
       const sub=await stripe.subscriptions.retrieve(id);if(sub.metadata.billing_subject!=="eod_rental_bundle")continue;
       const result=await db.from("rental_legacy_bundles").select("*").eq("stripe_subscription_id",sub.id).maybeSingle();checkDb(result.error);const b=result.data as RentalBundle|null;if(!b)continue;
       const deadline=new Date((event.created+7*86400)*1000).toISOString();
@@ -163,8 +170,8 @@ export async function reconcileBundles(db:SupabaseClient,stripe=rentalStripe(),n
     const offer=bundleQuote(b,bundleSelection(b));
     const current=bundleQuote(b,b.listing_ids);
     const window=bundleReminder(b,now);if(!window)continue;
-    const title=window.startsWith("annual")?(b.auto_renew?"Your listing bundle will renew soon":"Your listing bundle is ending"):window.startsWith("ended")?"Your listing bundle term has ended":window==="campaign-ended"?"Your 30-day rental campaign has ended":"Your rental campaign ends soon";
-    const message=b.paid_until?`Hi ${b.full_name.split(" ")[0]},\n\nYour ${b.listing_ids.length}-property bundle term ends ${billingDate(b.paid_until)}. ${b.auto_renew?`Automatic renewal is on at ${billingMoney(current[b.plan].total)} per ${b.plan==="annual"?"year":"month"}, plus applicable tax. Use Manage billing to change your payment method or cancel renewal.`:`Automatic renewal is off. Open your property bundle to review billing or purchase another listing term after this term ends.`}`:`Hi ${b.full_name.split(" ")[0]},\n\nYour original 30-day campaign ends ${billingDate(b.complimentary_until)}. Keep your ${bundleSelection(b).length} selected properties listed for ${billingMoney(offer.monthly.total)} per month or ${billingMoney(offer.annual.total)} per year, plus applicable tax. Your property details and photos are already in your account. Sign in and check out below. If you have not selected and paid for a monthly or annual plan by November 20, the promotion ends and your properties will be removed from the public listings. Your details and photos remain saved. Additional social campaigns are separate.\n\nQuestions? Reply to hello@eod-hub.com.`;
+    const title=window.startsWith("annual")?(b.auto_renew?"Your listings will renew soon":window.endsWith(":7")?"Choose your properties and pay for the next term":"Your listing term ends in 30 days"):window.startsWith("ended")?"Your listing bundle term has ended":window==="campaign-ended"?"Your 30-day rental campaign has ended":"Your rental campaign ends soon";
+    const message=b.paid_until?`Hi ${b.full_name.split(" ")[0]},\n\nYour previous selection covered ${b.listing_ids.length} listing(s). The term ${window.startsWith("ended")?"ended":"ends"} ${billingDate(b.paid_until)}. ${b.auto_renew?`Automatic renewal is on at ${billingMoney(current[b.plan].total)} per ${b.plan==="annual"?"year":"month"}, plus applicable tax. Use Manage billing to change your payment method or cancel renewal.`:`Automatic renewal is off. ${window.endsWith(":30")?"Payment opens seven days before expiration.":window.startsWith("ended")?"Renew now to restart your selected listings.":"Pay now to keep your remaining days. The next term starts when your current term ends."} Open your property menu below and select only the homes you want listed. One home costs $10 monthly or $100 annually, plus applicable tax. Unselected homes stay saved.`}`:`Hi ${b.full_name.split(" ")[0]},\n\nYour original 30-day campaign ends ${billingDate(b.complimentary_until)}. Keep your ${bundleSelection(b).length} selected properties listed for ${billingMoney(offer.monthly.total)} per month or ${billingMoney(offer.annual.total)} per year, plus applicable tax. Your property details and photos are already in your account. Sign in and check out below. If you have not selected and paid for a monthly or annual plan by ${billingDate(b.complimentary_until)}, the promotion ends and your properties will be removed from the public listings. Your details and photos remain saved. Additional social campaigns are separate.\n\nQuestions? Reply to hello@eod-hub.com.`;
     await queueBillingEmail(db,`bundle-reminder:${b.id}:${window}`,b.email,title,message,link);
   }
 }

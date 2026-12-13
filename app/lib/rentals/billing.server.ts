@@ -70,7 +70,7 @@ export async function startRentalOrder(db: SupabaseClient, provider: Provider, i
   const items = input.map(item => {
     const row = (properties as PropertyRow[]).find(p => p.id === item.id)!;
     if (row.delisted_at || provider.delisted_at) throw new RentalError("Delisted properties cannot start a new billing term.",403);
-    if (row.review_status === "pending" || row.setup_order_id) throw new RentalError("A property is already being submitted. Finish or cancel its existing checkout first.");
+    if (row.advance_pending || row.review_status === "pending" || row.setup_order_id) throw new RentalError("A property is already being submitted. Finish or cancel its existing checkout first.");
     if (row.published && listingHasPaidAccess(row) && !rentalNeedsNewTerm(row)) throw new RentalError("Submit active listing edits from the property card; they do not require another listing payment.");
     if (row.stripe_subscription_id && !rentalNeedsNewTerm(row)) throw new RentalError("Resolve the existing subscription in Manage billing before starting a new term.");
     const payload = propertySchema.parse(row.draft);
@@ -84,7 +84,7 @@ export async function startRentalOrder(db: SupabaseClient, provider: Provider, i
   let session: Stripe.Checkout.Session | undefined;
   try {
     for (const item of items) {
-      const locked = await db.from("rental_properties").update({ setup_order_id: order.id }).eq("id", item.id).eq("provider_id", provider.user_id).eq("revision", item.revision).is("setup_order_id", null).neq("review_status", "pending").select("id");
+      const locked = await db.from("rental_properties").update({ setup_order_id: order.id }).eq("id", item.id).eq("provider_id", provider.user_id).eq("revision", item.revision).is("advance_pending",null).is("setup_order_id", null).neq("review_status", "pending").select("id");
       checkDb(locked.error);
       if (locked.data?.length !== 1) throw new RentalError("A property changed. Refresh your cart and retry.", 409);
     }
@@ -181,6 +181,11 @@ export async function syncRentalSubscription(db: SupabaseClient, subscription: S
   if (subscription.metadata.rental_campaign_requested === "true") {
     checkDb((await db.from("rental_campaigns").upsert({ property_id: row.id, provider_id: row.provider_id, submission_id: subscription.metadata.rental_submission_id }, { onConflict: "submission_id", ignoreDuplicates: true })).error);
   }
+  if (row.advance_paid?.subscription === subscription.id && end && end*1000 < Date.parse(row.advance_paid.end)) {
+    checkDb((await db.from("rental_properties").update({payment_status:subscription.status})
+      .eq("id",id).eq("stripe_subscription_id",subscription.id)).error);
+    return true;
+  }
   const patch: Record<string, unknown> = { stripe_subscription_id: subscription.id, billing_submission_id: subscription.metadata.rental_submission_id, auto_renew: !subscription.cancel_at_period_end && subscription.status !== "canceled", payment_status: subscription.status, payment_url: invoice?.hosted_invoice_url ?? null, updated_at: new Date().toISOString() };
   if (paid && end) {
     patch.paid_until = new Date(end * 1000).toISOString(); patch.grace_until = null;
@@ -192,7 +197,9 @@ export async function syncRentalSubscription(db: SupabaseClient, subscription: S
   if (["canceled","unpaid"].includes(subscription.status) && row.paid_until) {
     patch.grace_until = row.grace_until ?? new Date(Date.parse(row.paid_until) + 7 * 86400000).toISOString();
   }
-  checkDb((await db.from("rental_properties").update(patch).eq("id", id)).error);
+  let write=db.from("rental_properties").update(patch).eq("id",id);
+  if(row.paid_until)write=write.eq("paid_until",row.paid_until);
+  checkDb((await write).error);
   // Recovered payments resolve only payment/term cases, never refund or dispute reviews.
   if (paid && subscription.status === "active" && !subscription.pause_collection) await resolveBillingCases(db,id,["payment_failed","payment_stopped","term_ended"],"Listing payment succeeded and collection is active.");
   return true;
@@ -223,7 +230,7 @@ export async function handleRentalStripeEvent(db: SupabaseClient, event: Stripe.
       if (latest.status === "active" && latest.latest_invoice && typeof latest.latest_invoice !== "string") await paidInvoiceEmail(db,row,latest.latest_invoice);
       const changed = (event.data.previous_attributes as {cancel_at_period_end?:boolean}|undefined)?.cancel_at_period_end !== undefined;
       if (changed && latest.status !== "canceled") await renewalChoiceEmail(db,row,latest);
-      if (["canceled","unpaid"].includes(latest.status) && row.paid_until) {
+      if (["canceled","unpaid"].includes(latest.status) && row.paid_until && row.advance_paid?.subscription !== latest.id) {
         const cases=await db.from("rental_billing_cases").select("id").eq("property_id",row.id).neq("status","resolved").limit(1);checkDb(cases.error);
         if(!cases.data?.length)await openBillingCase(db,row,{incident_key:`term:${latest.id}:${row.paid_until}`,kind:"term_ended",stripe_object_id:latest.id,subscription_id:latest.id,detail:"Your paid listing term has ended or the subscription has stopped. Open your portal to review or renew.",started:Math.max(Date.parse(row.paid_until),latest.canceled_at ? latest.canceled_at*1000 : event.created*1000)});
       }
@@ -288,7 +295,8 @@ export async function handleRentalStripeEvent(db: SupabaseClient, event: Stripe.
       const invoice=typeof payment.invoice==="string"?await stripe.invoices.retrieve(payment.invoice):payment.invoice;
       if(!("parent" in invoice))continue;
       const sourceSub=invoice.parent?.subscription_details?.subscription;
-      const subscriptionId=typeof sourceSub==="string"?sourceSub:sourceSub?.id;
+      const subscriptionId=(typeof sourceSub==="string"?sourceSub:sourceSub?.id) ||
+        (invoice.metadata?.billing_subject==="rental_advance" && invoice.metadata.kind==="property" ? invoice.metadata.previous_subscription : null);
       if(!subscriptionId)continue;
       const {data:history,error:historyError}=await db.from("rental_subscription_history").select("property_id").eq("subscription_id",subscriptionId).maybeSingle();checkDb(historyError);
       const query=db.from("rental_properties").select("*");

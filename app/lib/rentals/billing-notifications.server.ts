@@ -54,13 +54,23 @@ export async function paidInvoiceEmail(db: SupabaseClient, row: PropertyRow, inv
 export async function renewalChoiceEmail(db: SupabaseClient, row: PropertyRow, subscription: Stripe.Subscription) {
   if (!row.paid_until) return;
   const key = `renewal-choice:${subscription.id}:${subscription.cancel_at_period_end}:${subscription.cancel_at ?? "on"}`;
-  await queueBillingEmail(db,key,await providerEmail(db,row), subscription.cancel_at_period_end ? "Subscription cancellation confirmed" : "Automatic renewal enabled", `${title(row)}\n\n${subscription.cancel_at_period_end ? `Future renewal is off. No further renewal charge is scheduled. Your current term runs through ${billingDate(row.paid_until)}. After that, you have seven days to renew before the listing pauses.` : `Your ${row.plan} listing will renew automatically at ${billingMoney(row.plan === "annual" ? 10000 : 1000)} per property, plus applicable tax, on ${billingDate(row.paid_until)}. Cancel future renewal at any time in your property portal.`}`);
-  if (subscription.cancel_at_period_end) await queueBillingEmail(db,`${key}:admin`,OWNER_ADMIN_EMAIL,"Listing renewal switched off",`${title(row)}\nPaid term ends ${billingDate(row.paid_until)}. The seven-day renewal window starts then.`,"https://eod-hub.com/admin");
+  await queueBillingEmail(db,key,await providerEmail(db,row), subscription.cancel_at_period_end ? "Subscription cancellation confirmed" : "Automatic renewal enabled", `${title(row)}\n\n${subscription.cancel_at_period_end ? `Future renewal is off. No further renewal charge is scheduled. Your current term runs through ${billingDate(row.paid_until)}. You can pay for the next term seven days before expiration. After expiration, you have a seven-day grace period before the listing pauses.` : `Your ${row.plan} listing will renew automatically at ${billingMoney(row.plan === "annual" ? 10000 : 1000)} per property, plus applicable tax, on ${billingDate(row.paid_until)}. Cancel future renewal at any time in your property portal.`}`);
+  if (subscription.cancel_at_period_end) await queueBillingEmail(db,`${key}:admin`,OWNER_ADMIN_EMAIL,"Listing renewal switched off",`${title(row)}\nPaid term ends ${billingDate(row.paid_until)}. Advance payment opens seven days before that date.`,"https://eod-hub.com/admin");
 }
 export async function annualReminderEmail(db: SupabaseClient, row: PropertyRow, now = Date.now()) {
-  if (row.delisted_at || row.plan !== "annual" || !row.paid_until || !["active","trialing"].includes(row.payment_status)) return;
-  const window = annualReminderWindow(row.paid_until,now); if (!window) return;
-  await queueBillingEmail(db,`annual:${row.stripe_subscription_id}:${row.paid_until}:${window}`,await providerEmail(db,row), row.auto_renew ? "Your annual listing will renew soon" : "Your annual listing term is ending", `${title(row)}\n\nYour annual term ends ${billingDate(row.paid_until)}. ${row.auto_renew ? "Automatic renewal is on. The next annual listing fee is $100 per property, plus applicable tax. Open your portal to review billing or cancel future renewal before that date." : "Automatic renewal is off. To keep your listing active, open your portal and select Enable automatic renewal before the term ends. You may also submit a new term through the cart after it ends. If you do not renew, the listing pauses after the seven-day renewal window."}`);
+  if (row.delisted_at || row.billing_hold_until || !row.paid_until ||
+      (!["active","trialing"].includes(row.payment_status) && !(row.payment_status==="canceled"&&row.advance_paid))) return;
+  const window = annualReminderWindow(row.paid_until,now);
+  if (!window || (row.plan==="monthly"&&window!==7)) return;
+  const price=row.plan==="monthly"?"$10":"$100";
+  const message=row.auto_renew
+    ? "Automatic renewal is on. No payment is needed now. Use Manage billing to update your card or cancel renewal."
+    : window===30?"Automatic renewal is off. You can pay seven days before expiration."
+    : "Automatic renewal is off. Open your property portal and choose "+(row.plan==="monthly"?"Pay next month":"Pay next year")+" on this property. Your new term starts at the current expiration date, even if you pay today.";
+  await queueBillingEmail(db,`${row.plan}:${row.stripe_subscription_id}:${row.paid_until}:${window}`,await providerEmail(db,row),
+    row.auto_renew?"Your rental listing will renew soon":window===7?"Your rental listing is ready to renew":"Your annual listing term is ending",
+    title(row)+"\n\nYour "+row.plan+" term ends "+billingDate(row.paid_until)+". The next term costs "+price+" plus applicable tax. "+message);
+
 }
 
 export async function expireBillingCase(db: SupabaseClient, issue: BillingCase, stripe: Stripe) {
