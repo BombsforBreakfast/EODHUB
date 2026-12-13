@@ -1,0 +1,82 @@
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 42px 14px 16px;
+  border: 1px solid;
+  border-radius: 14px;
+}
+
+.offer,
+.link,
+.close,
+.title {
+  display: flex;
+  align-items: center;
+}
+
+.title {
+  gap: 8px;
+  font-weight: 750;
+  font-size: 16px;
+}
+
+.offer {
+  gap: 14px;
+  white-space: nowrap;
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.link {
+  gap: 7px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  text-decoration: none;
+  font-weight: 700;
+  border: 1px solid;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.close {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.close:hover {
+  background: #8882;
+}
+
+@container (max-width:760px) {
+  .row {
+    display: block;
+    padding: 13px 14px;
+  }
+
+  .title {
+    padding-right: 22px;
+  }
+
+  .offer {
+    justify-content: space-between;
+    margin-top: 9px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .link {
+    padding: 9px;
+  }
+}

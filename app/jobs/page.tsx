@@ -27,6 +27,8 @@ import {
   restoreJobFilters,
   jobFilterChips,
 } from "../lib/jobFilters";
+import JobReportBanner from "../components/jobs/JobReportBanner";
+import { WebSupportOnly } from "../components/support/HubSupportProvider";
 import AdvancedJobFilters from "../components/jobs/AdvancedJobFilters";
 import { deriveJobFacets } from "../lib/jobFacets";
 import JobGoldLabels from "../components/jobs/JobGoldLabels";
@@ -426,6 +428,12 @@ export default function JobsPage() {
           )}
         </div>
       </div>
+
+      {userId && (
+        <WebSupportOnly>
+          <JobReportBanner key={userId} userId={userId} />
+        </WebSupportOnly>
+      )}
 
       {canUseJobFilters && <AdvancedJobFilters value={filters} onChange={changeFilters} regions={regionOptions} count={visibleJobs.length} total={jobs.length} loading={loading} />}
       <label style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14, fontSize: 13 }}>Sort jobs
