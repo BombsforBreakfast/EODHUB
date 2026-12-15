@@ -11,12 +11,16 @@ export type USAJobsApiItem = {
     PositionLocationDisplay: string;
     OrganizationName: string;
     DepartmentName?: string;
+    JobCategory?: { Code?: string }[];
+    JobGrade?: { Code?: string }[];
     QualificationSummary?: string;
     PositionRemuneration?: { MinimumRange?: string; MaximumRange?: string; RateIntervalCode?: string; Description?: string }[];
     PositionSchedule?: { Name?: string; Code?: string }[];
     PositionLocation?: { LocationName?: string; CountryCode?: string; CountrySubDivisionCode?: string }[];
     UserArea?: {
       Details?: {
+        LowGrade?: string;
+        HighGrade?: string;
         JobSummary?: string;
         MajorDuties?: string | string[];
         Education?: string;

@@ -1,3 +1,4 @@
+import { requestInsight } from "@/app/lib/server/careerInsights";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { isReliefWebJobSuppressed } from "@/app/lib/reliefweb/publicVisibility";
@@ -81,5 +82,9 @@ export async function POST(req: NextRequest) {
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!approvedId) return NextResponse.json({ error: "Job was removed. Refresh the queue." }, { status: 409 });
 
+  if (req.nextUrl.searchParams.get("insight") === "1") {
+    try { await requestInsight(adminClient, approvedId); }
+    catch { return NextResponse.json({ ok: true, insightFailed: true }); }
+  }
   return NextResponse.json({ ok: true });
 }

@@ -1,5 +1,6 @@
 {
   "crons": [
+    { "path": "/api/cron/career-insights", "schedule": "2-59/5 * * * *" },
     {
       "path": "/api/cron/job-report",
       "schedule": "*/5 * * * *"

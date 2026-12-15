@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 import { GET } from "../app/api/admin/jobs/route";
 test("priority API ranks across sources before paging and retains access to lower tiers", async () => {
   const beforeFetch = globalThis.fetch;
-  const keys = ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"];
+  const keys = ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY","JOB_SCREEN_ENABLED"];
   const before = keys.map(key => process.env[key]);
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://db.example";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test";
@@ -45,6 +45,16 @@ test("priority API ranks across sources before paging and retains access to lowe
     body=await(await GET(request("q=work&offset=1&limit=1"))).json();
     assert.equal(body.totalCount,2);assert.equal(body.jobs[0].id,"b");
     assert.equal((await GET(request("q="+"x".repeat(201)))).status,400);
+    process.env.JOB_SCREEN_ENABLED="true";
+    Object.assign(rows[0],{job_intake_reviews:{verdict:"unrelated",reason:"Bookkeeping only"}});
+    Object.assign(rows[2],{job_intake_reviews:{verdict:"unrelated",reason:"Incorrect model decision"}});
+    body=await(await GET(request("priority=all"))).json();
+    assert.equal(body.filteredCount,1);
+    assert.equal(body.totalCount,3);
+    assert.ok(body.jobs.some((job:{id:string})=>job.id==="c"));
+    body=await(await GET(request("priority=filtered"))).json();
+    assert.deepEqual(body.jobs.map((job:{id:string})=>job.id),["a"]);
+    process.env.JOB_SCREEN_ENABLED="false";
     rows.splice(0,rows.length,...Array.from({length:601},(_,i)=>({id:`large-${i}`,title:"Program Manager",description:i===600?"CWMD rareword":"General work",source_type:"adzuna",company_name:"Example",created_at:"2026-10-30T00:00:00Z"})));
     body=await(await GET(request("priority=all&q=rareword"))).json();
     assert.equal(body.totalCount,1);assert.equal(body.jobs[0].id,"large-600");

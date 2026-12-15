@@ -1,7 +1,7 @@
 import { matchesJobReviewSearch } from "../../../lib/jobReviewSearch";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { jobReviewPage, type JobReviewFilter } from "../../../lib/jobReviewPriority";
+import { scoreJobReview, jobReviewPage, type JobReviewFilter } from "../../../lib/jobReviewPriority";
 import { loadJobReviewPreferences } from "../../../lib/server/jobReviewPreferences";
 
 const JOB_ADMIN_COLUMNS =
@@ -54,19 +54,30 @@ export async function GET(req: NextRequest) {
   if(search.length>200)return NextResponse.json({error:"Search must be 200 characters or fewer."},{status:400});
   const priority = req.nextUrl.searchParams.get("priority") ?? (search ? "all" : null);
   if (priority !== null) {
-    if (!["high", "possible", "low", "all", "gold"].includes(priority)) return NextResponse.json({ error: "Invalid priority filter" }, { status: 400 });
+    if (!["high", "possible", "low", "all", "gold", "filtered"].includes(priority)) return NextResponse.json({ error: "Invalid priority filter" }, { status: 400 });
+    const screening = process.env.JOB_SCREEN_ENABLED === "true";
     const rows = [];
     for (let start = 0; ; start += 500) {
-      let query = adminClient.from("jobs").select(JOB_ADMIN_COLUMNS).neq("is_rejected", true).order("id").range(start, start + 499);
+      let query = adminClient.from("jobs").select(screening ? JOB_ADMIN_COLUMNS + ",job_intake_reviews(verdict,reason)" : JOB_ADMIN_COLUMNS).neq("is_rejected", true).order("id").range(start, start + 499);
       if (pendingOnly) query = query.neq("is_approved", true);
       const { data, error } = await query;
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      rows.push(...(data ?? []));
+      rows.push(...((data ?? []) as unknown as Array<{id:string;title:string;is_approved:boolean;job_intake_reviews?:{verdict:string;reason:string}}>));
       if ((data ?? []).length < 500) break;
     }
     try {
       const preferences = await loadJobReviewPreferences(adminClient);
-      return NextResponse.json(jobReviewPage(rows.filter(row=>matchesJobReviewSearch(row,search)), priority as JobReviewFilter, offset, limit, preferences));
+      const matching = rows.filter(row=>matchesJobReviewSearch(row,search));
+      const hidden = new Set(matching.filter(row => screening && !row.is_approved &&
+        row.job_intake_reviews?.verdict === "unrelated" && scoreJobReview(row, preferences).score < 90));
+      const filtered = priority === "filtered";
+      const page = jobReviewPage(matching.filter(row=>!hidden.has(row)), filtered ? "all" : priority as JobReviewFilter, offset, limit, preferences);
+      if (filtered) {
+        const subset = jobReviewPage([...hidden], "all", offset, limit, preferences);
+        page.jobs = subset.jobs;
+        page.totalCount = subset.totalCount;
+      }
+      return NextResponse.json({...page, filteredCount:hidden.size});
     } catch (error) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "Preferences unavailable" }, { status: 503 });
     }

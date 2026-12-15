@@ -18,6 +18,7 @@ import { deriveJobFacets, FACET_OPTIONS, formatJobPay, plainJobText } from "../.
 import { jobEmployerIdentity } from "../../lib/jobEmployers";
 
 type Props = {
+  hasInsight?: boolean;
   job: JobListItem;
   onOpenDetails: (job: JobModalData) => void;
   saved: boolean;
@@ -36,6 +37,7 @@ type Props = {
 
 export default function JobGridCard({
   job:sourceJob,
+  hasInsight,
   onOpenDetails,
   saved,
   canSave,
@@ -107,6 +109,11 @@ export default function JobGridCard({
             </div>
           )}
         </JobCardClickableText>
+        {hasInsight && <div style={{marginTop:12, fontSize:13, lineHeight:1.5, color:t.textMuted}}>
+          <strong>💡 EOD-HUB Career Insight Available</strong><br/>
+          See how your EOD experience translates and how to tailor your resume.{" "}
+          <a style={{color:"inherit"}} href="https://eod-hub.com/promote/job-report">Subscribe to the Job Report</a>
+        </div>}
 
         <div style={{ flex: 1 }} />
 

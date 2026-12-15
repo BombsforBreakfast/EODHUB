@@ -35,6 +35,7 @@ export const runtime = "nodejs";
 export const maxDuration = 800;
 
 type USAJobCandidate = {
+  federal: { series?: string[]; grade?: string };
   fullDescription: string;
   filterData: ReturnType<typeof usajobsFilterData>;
   positionId: string;
@@ -61,6 +62,10 @@ function toCandidate(
 
   return {
     positionId,
+    federal: {
+      series: pos.JobCategory?.map(x => x.Code || "").filter(Boolean),
+      grade: [pos.JobGrade?.[0]?.Code, pos.UserArea?.Details?.LowGrade, pos.UserArea?.Details?.HighGrade].filter(Boolean).join(" ") || undefined,
+    },
     fullDescription: extractUSAJobsFullDescription(item),
     filterData: usajobsFilterData(item),
     title: pos.PositionTitle,
@@ -296,7 +301,7 @@ export async function GET(req: NextRequest) {
       // Enrich unchanged imported descriptions; preserve manual edits.
       const enrichment: Record<string, unknown> = {
         last_seen_at: now,
-        import_metadata: { ...existing.import_metadata, filter_source: candidate.filterData.filter_source },
+        import_metadata: { ...existing.import_metadata, ...candidate.federal, filter_source: candidate.filterData.filter_source },
       };
       if (!existing.description || candidate.fullDescription.startsWith(existing.description)) {
         enrichment.description = candidate.fullDescription;
@@ -326,6 +331,7 @@ export async function GET(req: NextRequest) {
       category: detectUSAJobsCategory(candidate.title, candidate.summary),
       relevance_score: candidate.relevanceScore,
       import_metadata: {
+        ...candidate.federal,
         intake_channel: candidate.intakeChannel,
         relevance_score: candidate.relevanceScore,
         usajobs_position_id: candidate.positionId,

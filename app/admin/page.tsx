@@ -4,6 +4,7 @@ export const dynamic = "force-dynamic";
 
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { InsightPanel, useInsights } from "../components/admin/CareerInsights";
 import { supabase } from "../lib/lib/supabaseClient";
 import NavBar from "../components/NavBar";
 import NativeDesktopOnlyGate from "../components/native/NativeDesktopOnlyGate";
@@ -187,6 +188,7 @@ type JobImportMetadata = {
 };
 
 type Job = import("../lib/jobHighlights").JobGold & {
+  job_intake_reviews?: {reason:string};
   review_priority?: { score: number; band: "high" | "possible" | "low"; reasons: string[]; matchedKeywords: string[] };
   filter_overrides?: JobFacetOverrides;
   id: string;
@@ -887,8 +889,8 @@ export default function AdminPage() {
   useEffect(()=>{const timer=window.setTimeout(()=>setJobsSearchDebounced({query:jobsSearch.trim()}),300);return()=>window.clearTimeout(timer);},[jobsSearch]);
   const [jobsPage, setJobsPage] = useState(1);
   const [jobsTotal, setJobsTotal] = useState(0);
-  const [jobsPriority, setJobsPriority] = useState<"high" | "possible" | "low" | "all" | "gold">("all");
-  const [jobsPriorityCounts, setJobsPriorityCounts] = useState({ high: 0, possible: 0, low: 0, all: 0, gold:0 });
+  const [jobsPriority, setJobsPriority] = useState<"high" | "possible" | "low" | "all" | "gold" | "filtered">("all");
+  const [jobsPriorityCounts, setJobsPriorityCounts] = useState({ high: 0, possible: 0, low: 0, all: 0, gold:0, filtered:0 });
   const [jobsLoading, setJobsLoading] = useState(false);
   const [reportSending, setReportSending] = useState(false);
 
@@ -947,6 +949,8 @@ export default function AdminPage() {
     confirmLabel?: string;
     onConfirm: () => void;
   } | null>(null);
+  const [insightIds, setInsightIds] = useState<Set<string>>(new Set());
+  const insights = useInsights(jobs);
   const [selectedJobs, setSelectedJobs] = useState<Set<string>>(new Set());
   const [batchActing, setBatchActing] = useState(false);
   const [memWizPath, setMemWizPath] = useState<MemorialPath>("us");
@@ -1890,7 +1894,7 @@ export default function AdminPage() {
     if (page > lastPage) { void loadJobs(lastPage); return; }
     setJobsPage(page);
     setJobsTotal(total);
-    setJobsPriorityCounts(json.priorityCounts ?? { high: 0, possible: 0, low: 0, all: total, gold:0 });
+    setJobsPriorityCounts({...(json.priorityCounts ?? { high: 0, possible: 0, low: 0, all: total, gold:0 }), filtered:json.filteredCount ?? 0 });
     const refreshedJobs = (json.jobs ?? []) as Job[];
     const scope = JSON.stringify([page, pendingOnly, jobsPriority, jobsSearchDebounced.query]);
     const preserveSelection = jobsSelectionScope.current === scope;
@@ -2490,7 +2494,7 @@ export default function AdminPage() {
     setActionLoading(id);
     try {
     const { data: { session } } = await supabase.auth.getSession();
-    const response = await fetch(`/api/admin/approve-job?id=${id}`, {
+    const response = await fetch(`/api/admin/approve-job?id=${id}${insightIds.has(id) ? "&insight=1" : ""}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
     });
@@ -2500,7 +2504,7 @@ export default function AdminPage() {
       next.delete(id);
       return next;
     });
-    showToast("Job approved!");
+    showToast((await response.json()).insightFailed ? "Approved. Request the insight again under live jobs." : "Job approved!");
     await Promise.all([loadJobs(), loadPendingCounts()]);
     } catch (error) {
       alert(error instanceof Error ? error.message : "Approval failed.");
@@ -2535,13 +2539,14 @@ export default function AdminPage() {
     const ids = [...selectedJobs];
     const results = await Promise.all(ids.map(async (id) => {
       try {
-        const response = await fetch(`/api/admin/approve-job?id=${id}`, {
+        const response = await fetch(`/api/admin/approve-job?id=${id}${insightIds.has(id) ? "&insight=1" : ""}`, {
           method: "POST",
           headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
         });
-        return { id, ok: response.ok };
+        return { id, ok: response.ok, insightFailed: response.ok && (await response.json()).insightFailed };
       } catch { return { id, ok: false }; }
     }));
+    if (results.some(r => r.insightFailed)) alert("Some insights could not be queued. Check live jobs.");
     const approved = results.filter(result => result.ok).length;
     showToast(`${approved} job${approved === 1 ? "" : "s"} approved.${approved < ids.length ? " Some failed; please retry." : ""}`);
     setSelectedJobs(new Set());
@@ -4936,14 +4941,14 @@ export default function AdminPage() {
               <small style={{color:t.textMuted}}>Searches the entire queue as you type. All entered words must match; your priority and pending filters still apply.</small>
             </label>
             <div aria-label="Job priority filters" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-              {([['high', 'Strong matches'], ['possible', 'Possible matches'], ['low', 'Low confidence'], ['all', 'All jobs'], ['gold', 'Gold highlights']] as const).map(([value, label]) => (
+              {([['high', 'Strong matches'], ['possible', 'Possible matches'], ['low', 'Low confidence'], ['all', 'Review queue'], ['gold', 'Gold highlights'], ['filtered', 'Filtered out']] as const).map(([value, label]) => (
                 <button key={value} aria-pressed={jobsPriority === value} disabled={jobsLoading || batchActing || !!actionLoading} style={{ ...actionBtn(jobsPriority === value ? "#4f46e5" : "#475569"), opacity: jobsLoading ? 0.65 : 1 }} onClick={() => {if(value==="gold")setPendingOnly(false);setJobsPriority(value);}}>{label} ({jobsPriorityCounts[value]})</button>
               ))}
             </div>
             <p style={{ color: t.textMuted, fontSize: 13, marginTop: 0 }}>Highest positive scores first across every source. Every imported job requires manual approval. Titles containing paramedic, 74D, EMT, firefighter or police are excluded from new imports; saved exclusions match complete job titles. Gold highlights and priority rules remain available.</p>
             <nav aria-label="Job review pages" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 16 }}>
               <span role="status" style={{ color: t.textMuted, fontSize: 14 }}>
-                {jobsLoading ? "Loading jobs…" : `${jobsTotal.toLocaleString()} matching ${pendingOnly ? "pending " : ""}jobs of ${jobsPriorityCounts.all.toLocaleString()} total · Page ${jobsPage} of ${Math.max(1, Math.ceil(jobsTotal / jobsPageSize))} · ${jobsPageSize} per page`}
+                {jobsLoading ? "Loading jobs…" : `${jobsTotal.toLocaleString()} matching ${pendingOnly ? "pending " : ""}jobs of ${(jobsPriorityCounts.all + jobsPriorityCounts.filtered).toLocaleString()} total · Page ${jobsPage} of ${Math.max(1, Math.ceil(jobsTotal / jobsPageSize))} · ${jobsPageSize} per page`}
               </span>
               <button style={actionBtn("#475569")} disabled={jobsLoading || batchActing || !!actionLoading || jobsPage === 1} onClick={() => void loadJobs(jobsPage - 1)}>Previous</button>
               <label style={{ color: t.textMuted, fontSize: 13 }}>Page {" "}
@@ -5018,6 +5023,7 @@ export default function AdminPage() {
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: 900, fontSize: 17, color: t.text }}>{job.title || "Untitled Job"}</div>
                         <JobGoldLabels job={job}/>
+                        {jobsPriority === "filtered" && <p>AI flagged as unrelated · {job.job_intake_reviews?.reason}. You can still approve this listing.</p>}
                         {job.review_priority && <div style={{ marginTop: 6, color: t.textMuted, fontSize: 13 }}>
                           <strong style={{ color: job.review_priority.band === "high" ? "#16a34a" : job.review_priority.band === "possible" ? "#d97706" : t.textMuted }}>{job.review_priority.score}/100 · {job.review_priority.band === "high" ? "Strong match" : job.review_priority.band === "possible" ? "Possible match" : "Low confidence"}</strong>
                           <div>{job.review_priority.reasons.slice(0, 4).join(" · ")}</div>
@@ -5102,6 +5108,17 @@ export default function AdminPage() {
                       <button style={actionBtn("#991b1b")} disabled={!!actionLoading || batchActing} onClick={() => setExcludeJobTypes([job])}>Exclude exact title</button>
                     </div>
                   </div>
+                  {job.is_approved ? (insights.isError ? <button onClick={() => insights.refetch()}>Retry loading insights</button> : insights.data && (() => {
+                    const row = insights.data.rows.find(r => r.job_id === job.id);
+                    return <InsightPanel key={row?.revision ?? job.id} id={job.id} row={row} enabled={insights.data.enabled} refresh={insights.refetch} />;
+                  })()) : <label style={{ display: "block", marginTop: 12, fontSize: 13 }}>
+                    <input type="checkbox" disabled={batchActing || actionLoading === job.id} checked={insightIds.has(job.id)} onChange={e => {
+                      const next = new Set(insightIds);
+                      if (e.target.checked) next.add(job.id); else next.delete(job.id);
+                      setInsightIds(next);
+                    }} /> <strong>Generate Career Insight</strong>
+                    <span style={{display:"block", color:t.textMuted}}>Generate AI-powered career guidance explaining how military EOD experience may translate to this position, including resume recommendations and potential qualification gaps.</span>
+                  </label>}
                   {editingJob?.id === job.id && (
                     <div style={{ marginTop: 14, borderTop: `1px dashed ${t.border}`, paddingTop: 14, display: "grid", gap: 12 }}>
                       <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>

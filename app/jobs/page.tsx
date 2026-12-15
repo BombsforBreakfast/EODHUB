@@ -360,6 +360,15 @@ export default function JobsPage() {
   const pageCount = Math.max(1, Math.ceil(visibleJobs.length / 24));
   const currentPage = Math.min(page, pageCount);
   const pageJobs = visibleJobs.slice((currentPage - 1) * 24, currentPage * 24);
+  const insightIds = pageJobs.map(j => j.id);
+  const available = useQuery<string[]>({
+    queryKey: ["career-insights", insightIds],
+    enabled: insightIds.length > 0,
+    queryFn: async () => {
+      const res = await fetch("/api/jobs/career-insights?" + new URLSearchParams(insightIds.map(id => ["id", id])));
+      return res.ok ? res.json() : [];
+    },
+  });
 
   return (
     <div
@@ -565,6 +574,7 @@ export default function JobsPage() {
           >
             {pageJobs.map((job) => (
               <JobGridCard
+                hasInsight={available.data?.includes(job.id)}
                 key={job.id}
                 job={job}
                 onOpenDetails={setDetailsJob}
