@@ -19,6 +19,11 @@ test("mail omits malformed insights, escapes completed content and preserves the
  assert.match(render(content).html,/Manage &lt;records&gt;/);
  assert.match(render(content).text,/Reviewed inventory records/);
  assert.ok(render(content).html.includes(job.applyUrl));
+ assert.match(render().html,/padding:24px 12px/);
+ assert.match(render(content).html,/padding:14px 6px/);
+ assert.match(render(content).html,/padding:12px 10px/);
+ assert.equal(render(content).html.match(/<ul/g)?.length,1);
+ assert.match(render(content).html,/<b>Civilian:<\/b>/);
 });
 
 test("intake keeps incomplete and clear matches",()=>{
@@ -102,4 +107,25 @@ test("mixed approvals enqueue only opted-in successful decisions and public read
  assert.deepEqual(await (await GET(new Request("https://example.org/?id="+ids[1]))).json(),[]);
  process.env.CAREER_INSIGHTS_PUBLIC="true";
  assert.deepEqual(await (await GET(new Request("https://example.org/?id="+ids[1]))).json(),[ids[1]]);
+});
+
+test("compact private fallback, bounded dropdowns and scoped signatures",async t=>{
+ const {insightSignature,validInsightSignature}=await import("../app/lib/server/insightLink");
+ const before=process.env.JOB_REPORT_TOKEN_SECRET;
+ t.after(()=>{if(before===undefined)delete process.env.JOB_REPORT_TOKEN_SECRET;else process.env.JOB_REPORT_TOKEN_SECRET=before;});
+ process.env.JOB_REPORT_TOKEN_SECRET="example".repeat(8);
+ const signature=insightSignature("delivery",job.id);
+ assert.ok(validInsightSignature("delivery",job.id,signature));
+ assert.ok(!validInsightSignature("other",job.id,signature));
+ assert.ok(!validInsightSignature("delivery","other",signature));
+ const mail=reportEmail(Array.from({length:15},()=>({...job,insight:content})),"day","manage","unsubscribe",id=>"https://example.org/"+id);
+ assert.match(mail.html,/<details><summary/);
+ assert.equal(mail.html.match(/View Career Insight/g)?.length,15);
+ assert.equal(mail.text.match(/View Career Insight/g)?.length,15);
+ assert.doesNotMatch(mail.text,/Managed|Reviewed inventory/);
+ assert.ok(Buffer.byteLength(mail.html)<99000);
+ const {GET}=await import("../app/api/job-report/insight/route");
+ const bad=await GET(new Request("https://example.org/?job="+job.id+"&delivery="+crypto.randomUUID()+"&sig="+signature));
+ assert.equal(bad.status,404);
+ assert.equal(bad.headers.get("Cache-Control"),"private, no-store");
 });

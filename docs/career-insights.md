@@ -36,3 +36,7 @@ $env:NODE_PATH=(Resolve-Path node_modules/next/dist/compiled).Path
 node --conditions=react-server --import tsx --test scripts/verify-career-insights.test.ts scripts/verify-job-report-billing.test.ts
 node --import tsx --test scripts/verify-job-report.test.ts scripts/verify-job-priority-api.test.ts scripts/verify-admin-job-pages.test.ts scripts/verify-job-review*.test.ts scripts/verify-job-import*.test.ts scripts/verify-usajobs-intake.test.ts scripts/verify-adzuna-intake.test.ts
 ~~~
+
+## Mobile email
+
+Enhanced clients can expand a native disclosure. Other clients get a private link scoped to one delivery and one job. The view checks the paid entitlement and the saved delivery. Treat the URL like the email itself and do not forward it. Large reports fall back to links as the inline size budget is consumed. The synthetic QA preview link expires December 23, 2026 UTC and never reads subscription data.

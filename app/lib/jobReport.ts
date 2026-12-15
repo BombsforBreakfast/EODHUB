@@ -1,6 +1,6 @@
 import { guidance, sections, disclaimer } from "./careerInsight";
 
-function reportInsight(value: unknown, html: boolean) {
+export function reportInsight(value: unknown, html: boolean) {
   if (!value) return "";
   const parsed = guidance.safeParse(value);
   if (!parsed.success) return "";
@@ -8,10 +8,19 @@ function reportInsight(value: unknown, html: boolean) {
   const parts = sections(parsed.data);
   if (!html) return "\n\n" + heading + "\n" + parts.map(([title, items]) =>
     title + "\n" + items.join("\n")).join("\n\n") + "\n" + disclaimer;
-  return '<div style="background:#f2f7f3;color:#153d29;padding:16px;margin-top:16px;border-radius:8px;line-height:1.5"><strong>' +
-    heading + "</strong>" + parts.map(([title, items]) => "<h3 style='font-size:15px'>" + title + "</h3>" +
-    (items.length > 1 ? "<ul>" + items.map(item => "<li>" + reportEscape(item).replaceAll("\n","<br>") + "</li>").join("") + "</ul>" :
-      reportEscape(items[0]))).join("") + "<p><small>" + disclaimer + "</small></p></div>";
+  const blocks = parts.map(([title, items]) => {
+    const label = '<h3 style="font-size:16px;line-height:1.3;margin:14px 0 4px">' + title + '</h3>';
+    if (title === "Resume Focus") {
+      return label + '<ul style="margin:0;padding:0 0 0 18px">' +
+        items.map(item => '<li style="margin:0 0 3px">' + reportEscape(item) + '</li>').join("") + '</ul>';
+    }
+    return label + items.map(item => '<p style="margin:0 0 8px">' +
+      reportEscape(item).replaceAll("\n","<br>").replace(/^Military: /,"<b>Military:</b> ").replace("<br>Civilian: ","<br><b>Civilian:</b> ") +
+      '</p>').join("");
+  }).join("");
+  return '<div style="color:#153d29;margin-top:16px;padding-top:12px;border-top:2px solid #367451;line-height:1.45;overflow-wrap:anywhere">' +
+    '<strong style="font-size:13px;letter-spacing:1px">' + heading + '</strong>' + blocks +
+    '<p style="font-size:13px;line-height:1.4;color:#53645b;margin:12px 0 0">' + disclaimer + '</p></div>';
 }
 
 export const JOB_REPORT_PURPOSE = "eodhub_job_report";
@@ -36,18 +45,34 @@ export function reportSalary(job: ReportJob) {
   const numbers=[job.payMin,job.payMax].filter((n):n is number=>typeof n==="number" && Number.isFinite(n) && n>0);
   return numbers.length ? [...new Set(numbers)].map(n=>new Intl.NumberFormat("en-US",{maximumFractionDigits:0}).format(n)).join(" – ") : null;
 }
-export function reportEmail(jobs: ReportJob[], date: string, manageUrl: string, unsubscribeUrl: string) {
+export function reportEmail(jobs: ReportJob[], date: string, manageUrl: string, unsubscribeUrl: string, linkFor?: (id:string)=>string) {
   const e=reportEscape;
+  const compact = jobs.some(job => job.insight && guidance.safeParse(job.insight).success);
+  // Mail clients stripping details or styles receive a compact private link.
+  let inlineBudget = Math.max(0, 74000 - jobs.length * 1600);
+  const disclosure = (job:ReportJob, html:boolean) => {
+    const body = reportInsight(job.insight,html);
+    if (!body || !linkFor) return body;
+    const url = linkFor(job.id);
+    if (!html) return "\nView Career Insight: " + url;
+    const fallback = '<a style="display:block;color:#153d29;font-weight:bold;padding:12px 0 2px" href="' + e(url) + '">💡 View Career Insight ↗</a>';
+    const bytes = new TextEncoder().encode(body).length;
+    if (bytes > inlineBudget) return fallback;
+    inlineBudget -= bytes;
+    return '<div style="display:none;max-height:0;overflow:hidden;mso-hide:all" class="ci-expand"><details><summary style="cursor:pointer;font-weight:bold;color:#153d29;padding:12px 0 2px">💡 Career Insight</summary>' +
+      body + '</details></div>' + fallback;
+  };
+  const styles = compact && linkFor ? '<style>@supports selector(details[open]){.ci-expand:has(>details>summary){display:block!important;max-height:none!important;overflow:visible!important}.ci-expand:has(>details>summary)+a{display:none!important}}</style>' : "";
   const cards=jobs.map(job=>{
     const url=reportApplicationUrl(job.applyUrl); if(!url)return "";
     const salary=reportSalary(job);
     const sourceCredit=job.source==="adzuna"?'<span style="font-size:11px;color:#53645b"> &middot; Source: <a href="https://www.adzuna.com" style="color:#53645b">Adzuna</a></span>':"";
-    return `<article style="margin:16px 0;padding:20px;border:1px solid #d8e2dc;border-radius:12px"><h2 style="font-size:19px;margin:0 0 8px">${e(job.title)}</h2><p>${e([job.company,job.location].filter(Boolean).join(" · "))}${sourceCredit}</p>${salary?`<p>Salary: ${e(salary)}</p>`:""}<p style="line-height:1.5">${e(reportExcerpt(job.description))}</p><a href="${e(url)}" style="display:inline-block;background:#153d29;color:#fff;padding:11px 18px;border-radius:7px;text-decoration:none">View listing &amp; apply</a>${reportInsight(job.insight,true)}</article>`;
+    return `<article style="margin:16px 0;padding:${compact ? "12px 10px" : "20px"};border:1px solid #d8e2dc;border-radius:12px"><h2 style="font-size:19px;margin:0 0 8px">${e(job.title)}</h2><p>${e([job.company,job.location].filter(Boolean).join(" · "))}${sourceCredit}</p>${salary?`<p>Salary: ${e(salary)}</p>`:""}<p style="line-height:1.5">${e(reportExcerpt(job.description))}</p><a href="${e(url)}" style="display:inline-block;background:#153d29;color:#fff;padding:11px 18px;border-radius:7px;text-decoration:none">View listing &amp; apply</a>${disclosure(job,true)}</article>`;
   }).join("");
   return {
     subject:`The Job Report · ${date} · ${jobs.length} new opportunit${jobs.length===1?"y":"ies"}`,
-    html:`<div style="background:#f5f8f6;padding:24px 12px;font-family:Arial,sans-serif;color:#18241d"><main style="max-width:620px;margin:auto"><p style="letter-spacing:2px;font-weight:bold;color:#153d29">EOD-HUB</p><h1 style="font-size:30px">The Job Report</h1><p>Newly approved EOD opportunities · ${e(date)}</p>${cards}<footer style="font-size:12px;line-height:1.6;color:#53645b"><p>You subscribed to The Job Report. Expect 4–6 reports most weeks, depending on job availability and review activity. No filler emails.</p><p><a href="${e(manageUrl)}">Manage or cancel subscription</a> · <a href="${e(unsubscribeUrl)}">Unsubscribe &amp; cancel future renewals</a></p><p>EOD-HUB LLC<br>Contact: hello@eod-hub.com</p></footer></main></div>`,
-    text:`The Job Report by EOD-HUB\n${date}\n\n${jobs.map(j=>`${j.title}\n${[j.company,j.location].filter(Boolean).join(" · ")}${reportSalary(j)?`\nSalary: ${reportSalary(j)}`:""}\n${reportExcerpt(j.description)}\n${j.applyUrl}${j.source==="adzuna"?"\nSource: Adzuna — https://www.adzuna.com":""}${reportInsight(j.insight,false)}`).join("\n\n")}\n\nManage or cancel: ${manageUrl}\nUnsubscribe and cancel future renewals: ${unsubscribeUrl}\nEOD-HUB LLC\nContact: hello@eod-hub.com`,
+    html:`${styles}<div style="background:#f5f8f6;padding:${compact ? "14px 6px" : "24px 12px"};font-family:Arial,sans-serif;color:#18241d"><main style="max-width:620px;margin:auto"><p style="letter-spacing:2px;font-weight:bold;color:#153d29">EOD-HUB</p><h1 style="font-size:30px${compact ? ";margin:6px 0" : ""}">The Job Report</h1><p>Newly approved EOD opportunities · ${e(date)}</p>${cards}<footer style="font-size:12px;line-height:1.6;color:#53645b"><p>You subscribed to The Job Report. Expect 4–6 reports most weeks, depending on job availability and review activity. No filler emails.</p><p><a href="${e(manageUrl)}">Manage or cancel subscription</a> · <a href="${e(unsubscribeUrl)}">Unsubscribe &amp; cancel future renewals</a></p><p>EOD-HUB LLC<br>Contact: hello@eod-hub.com</p></footer></main></div>`,
+    text:`The Job Report by EOD-HUB\n${date}\n\n${jobs.map(j=>`${j.title}\n${[j.company,j.location].filter(Boolean).join(" · ")}${reportSalary(j)?`\nSalary: ${reportSalary(j)}`:""}\n${reportExcerpt(j.description)}\n${j.applyUrl}${j.source==="adzuna"?"\nSource: Adzuna — https://www.adzuna.com":""}${disclosure(j,false)}`).join("\n\n")}\n\nManage or cancel: ${manageUrl}\nUnsubscribe and cancel future renewals: ${unsubscribeUrl}\nEOD-HUB LLC\nContact: hello@eod-hub.com`,
   };
 }
 /** Latest 8 a.m. Eastern cutoff, including DST. Repeated sweeps catch delayed runs. */

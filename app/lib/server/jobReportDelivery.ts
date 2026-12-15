@@ -1,4 +1,5 @@
 import "server-only";
+import { insightLink } from "./insightLink";
 import { Resend } from "resend";
 import { JOB_REPORT_PATH, reportApplicationUrl, reportCutoff, reportEmail, reportEligible, reportEscape, type ReportJob } from "../jobReport";
 import { cancelReport, syncReportSubscription } from "./jobReportBilling";
@@ -11,7 +12,7 @@ export function renderReportDelivery(row:ReportDelivery) {
   if(row.kind==="report"||row.kind==="initial") {
     const jobs=(row.payload.jobs??[]).filter(j=>reportApplicationUrl(j.applyUrl));
     if(!jobs.length)return null;
-    const mail=reportEmail(jobs,row.payload.date!,manage,unsub);
+    const mail=reportEmail(jobs,row.payload.date!,manage,unsub,id=>insightLink(row.id,id));
     return {...mail,headers:{"List-Unsubscribe":`<${reportOrigin()}/api/job-report/unsubscribe?token=${encodeURIComponent(reportToken(row.subscriber_id!))}>`,"List-Unsubscribe-Post":"List-Unsubscribe=One-Click"}};
   }
   const link=row.kind==="manage"?row.payload.link!:manage;
