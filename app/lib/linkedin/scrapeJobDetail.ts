@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 
 export type LinkedInJobDetailExtraction = {
+  availability?: "open" | "closed" | "unknown";
   description: string;
   title?: string;
   companyName?: string;
@@ -31,8 +32,10 @@ export async function scrapeLinkedInJobDetailPage(
   page: Page,
   applyUrl: string,
 ): Promise<LinkedInJobDetailExtraction> {
-  await page.goto(applyUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  await page.waitForTimeout(1_500);
+  const response = await page.goto(applyUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  if (response && [403,429].includes(response.status())) throw new Error("LinkedIn restricted access");
+  if (!response?.ok()) throw new Error("LinkedIn detail unavailable");
+  await page.waitForTimeout(2500);
 
   try {
     const showMore = page
@@ -61,6 +64,7 @@ export async function scrapeLinkedInJobDetailPage(
 
   return {
     ...detail,
+    availability: await page.evaluate(READ_AVAILABILITY),
     description: description.length >= 80 ? description : "",
     title: detail.title ? cleanLinkedInJobTitle(detail.title) : undefined,
   };
@@ -170,4 +174,16 @@ export const SCRAPE_LINKEDIN_JOB_DETAIL = String.raw`(() => {
     description,
     title: (jsonLd && jsonLd.title) || semanticTitle || fallbackTitle,
   };
+})()`;
+
+// Restrict application controls to the listing, excluding recommendations.
+export const READ_AVAILABILITY = String.raw`(() => {
+  const main = document.querySelector('main') || document.body;
+  const text = main.innerText.split(/About the job|Similar jobs/i)[0];
+  if (/no longer accepting|applications? (?:are )?closed|job (?:is )?(?:closed|expired|no longer available)/i.test(text)) return "closed";
+  const heading = [...main.querySelectorAll('h2,h3')].find(e => /about the job/i.test(e.innerText));
+  return [...main.querySelectorAll('a,button,[role=button]')].some(el =>
+    el.getClientRects().length && !el.matches(':disabled,[aria-disabled=true]') &&
+    (!heading || (el.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING)) &&
+    /^(?:Easy )?Apply(?: now)?$/i.test(el.innerText.trim())) ? "open" : "unknown";
 })()`;

@@ -235,3 +235,17 @@ test("a memory read failure stops LinkedIn imports instead of reintroducing jobs
     assert.deepEqual(state.writes, []);
   }, false, true);
 });
+
+test("LinkedIn local failure reports require authorization and never write jobs", async () => {
+  await withDatabase([], async state => {
+    const request = (token: string, stage = "unreadable results") => new NextRequest("https://example.test/api/import-linkedin?report=1", {
+      method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "failed", stage, imported:0, refreshed:0, skipped:0, errors:1 }),
+    });
+    assert.equal((await importLinkedIn(request("bad"))).status,401);
+    assert.equal((await importLinkedIn(request("test-secret","unknown"))).status,400);
+    assert.equal((await importLinkedIn(request("test-secret"))).status,200);
+    assert.equal(state.rows.length,0);
+    assert.deepEqual(state.writes,[]);
+  });
+});

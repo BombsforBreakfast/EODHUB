@@ -1,13 +1,7 @@
 /**
  * LinkedIn job search queries for the local Playwright importer.
  *
- * Aligned with USAJobs / Adzuna keyword channels. Each query runs once per
- * import; results are deduped by LinkedIn job ID. Per-query caps keep every
- * category represented even when early searches return many hits.
- *
- * International HMA: demining / mine-action keywords across a short country
- * allowlist (plus US). Core EOD/UXO/C-IED stay US-focused so scrape time stays
- * bounded; expand locations later if daily runs have headroom.
+ * Each run uses a bounded subset of the catalog.
  */
 
 export type LinkedInSearchQuery = {
@@ -108,30 +102,31 @@ export const LINKEDIN_SEARCH_QUERIES: LinkedInSearchQuery[] = [
   ...intlCoreQueries(),
 ];
 
-/**
- * Max unique listings imported per calendar run (API accepts up to 50 by default
- * on the import route; raised slightly so intl HMA can land alongside US core).
- */
-export const LINKEDIN_MAX_JOBS_PER_RUN = 40;
-
-/** Max relevant jobs kept from each search query (ensures category coverage). */
+/** Hard navigation budgets, including unsuccessful attempts. */
 export const LINKEDIN_MAX_JOBS_PER_QUERY = 2;
-
-/** Max job cards considered per search before relevance filtering / detail fetch. */
-export const LINKEDIN_JOBS_PER_SEARCH = 8;
-
-/** Local run window: 4:30 AM – before 8:00 AM (minutes from midnight, local time). */
+export const LINKEDIN_MAX_JOBS_PER_RUN = 8;
 export const LINKEDIN_IMPORT_WINDOW_START_MINUTES = 4 * 60 + 30;
 export const LINKEDIN_IMPORT_WINDOW_END_MINUTES = 8 * 60;
-
-/**
- * Minimum calendar days between successful guarded imports (3 = every third day).
- * Raised after LinkedIn rate / plugin warnings.
- */
 export const LINKEDIN_MIN_DAYS_BETWEEN_RUNS = 3;
+export const LINKEDIN_DELAY_BETWEEN_SEARCHES_MS = { min: 60_000, max: 90_000 };
+export const LINKEDIN_DELAY_BETWEEN_DETAILS_MS = { min: 30_000, max: 45_000 };
 
-/** Pause between LinkedIn search pages (human-ish pacing). */
-export const LINKEDIN_DELAY_BETWEEN_SEARCHES_MS = { min: 6_000, max: 12_000 } as const;
+// Keep a nationwide EOD pass and rotate three specialties/regions at a time.
+const core = LINKEDIN_SEARCH_QUERIES.find(q => q.id === "eod-full")!;
+const rotation = [
+  { id: "uxo-tech", keywords: "UXO Technician", location: "United States" },
+  { id: "bomb-tech", keywords: "Bomb Technician", location: "United States" },
+  ...LINKEDIN_SEARCH_QUERIES.filter(q => q.id === "explosive-safety"),
+  ...LINKEDIN_SEARCH_QUERIES.filter(q => q.id !== core.id && q.id !== "explosive-safety"),
+];
+export const ROTATION_RUNS = Math.ceil(rotation.length / 3);
+export function linkedInPlan(pass: number) {
+  return [core, ...[0,1,2].map(i => rotation[(pass * 3 + i) % rotation.length])];
+}
 
-/** Pause between job detail page opens. */
-export const LINKEDIN_DELAY_BETWEEN_DETAILS_MS = { min: 2_500, max: 5_000 } as const;
+export function nextLinkedInDate(date: string) {
+  // Use calendar dates so DST changes never shift the eligibility day.
+  const day = new Date(date + "T00:00:00Z");
+  day.setUTCDate(day.getUTCDate() + LINKEDIN_MIN_DAYS_BETWEEN_RUNS);
+  return day.toISOString().slice(0, 10);
+}

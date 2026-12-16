@@ -46,7 +46,7 @@ export async function latestImports(db: SupabaseClient) {
     if (error) return { source, status: "unavailable" };
     if (!data) return { source, status: "no runs recorded" };
     const age = Date.now() - Date.parse(data.started_at);
-    const stale = data.status === "running" ? age > 20 * 60000 : source !== "linkedin" && age > 26 * 3600000;
+    const stale = data.status === "running" ? age > 20 * 60000 : age > (source === "linkedin" ? 96 : 26) * 3600000;
     return { source, ...data, status: stale ? "overdue" : data.status };
   }));
 }

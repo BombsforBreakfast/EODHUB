@@ -4946,12 +4946,12 @@ export default function AdminPage() {
                 {imports.map(run => {
                   const local = run.source === "linkedin";
                   const warning = !["ok","running"].includes(run.status) && !(local && run.status === "no runs recorded");
-                  const names: Record<string, string> = { usajobs: "USAJobs", adzuna: "Adzuna", reliefweb: "ReliefWeb", linkedin: "LinkedIn (manual)" };
+                  const names: Record<string, string> = { usajobs: "USAJobs", adzuna: "Adzuna", reliefweb: "ReliefWeb", linkedin: "LinkedIn (local)" };
                   return <div key={run.source} role={warning ? "alert" : undefined} style={{ padding: 10, borderRadius: 10, border: "1px solid " + (warning ? "#d97706" : t.border), fontSize: 13 }}>
                     <strong>{names[run.source]} · {warning ? "⚠ " : ""}{run.status}</strong>
                     {run.started_at && <div>{new Date(run.started_at).toLocaleString()}</div>}
                     {run.imported != null && <div>{run.imported} new · {run.refreshed} refreshed · {run.skipped} skipped</div>}
-                    {!!run.errors && <div>{run.errors} errors · {run.stage}</div>}
+                    {!!run.errors && <div>{run.errors} {run.errors === 1 ? "error" : "errors"} · {run.stage}</div>}
                   </div>;
                 })}
               </div>

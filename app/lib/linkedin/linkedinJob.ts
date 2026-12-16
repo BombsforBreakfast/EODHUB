@@ -8,12 +8,20 @@ export function canonicalLinkedInJobUrl(jobId: string): string {
   return `https://www.linkedin.com/jobs/view/${jobId}/`;
 }
 
-export function linkedInSearchUrl(keywords: string, location: string): string {
+const markets: Record<string, string> = {
+  "United States": "103644278",
+  "United Kingdom": "101165590",
+  Australia: "101452733",
+  Ukraine: "102264497",
+};
+
+export function linkedInSearchUrl(keywords: string, location: string, since?: number, start = 0): string {
+  const seconds = since ? Math.ceil((Date.now() - since) / 1000) : 604800;
   const params = new URLSearchParams({
-    keywords,
-    location,
-    /** Past week — keeps daily runs focused on fresh listings. */
-    f_TPR: "r604800",
+    keywords: '"' + keywords + '"',
+    ...(markets[location] ? { geoId: markets[location] } : { location }),
+    f_TPR: "r" + seconds,
   });
-  return `https://www.linkedin.com/jobs/search/?${params.toString()}`;
+  if (start) params.set("start", String(start));
+  return "https://www.linkedin.com/jobs/search/?" + params.toString();
 }

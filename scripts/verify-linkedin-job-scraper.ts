@@ -1,3 +1,7 @@
+import { READ_SEARCH, type SearchResult } from "../app/lib/linkedin/searchCards";
+import { linkedInSearchUrl } from "../app/lib/linkedin/linkedinJob";
+import { READ_AVAILABILITY } from "../app/lib/linkedin/scrapeJobDetail";
+import { linkedInPlan, nextLinkedInDate, ROTATION_RUNS, LINKEDIN_SEARCH_QUERIES } from "../app/lib/linkedin/intakeConfig";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import {
@@ -6,10 +10,40 @@ import {
 } from "../app/lib/linkedin/scrapeJobDetail";
 
 async function main() {
+  assert.equal(nextLinkedInDate("2026-12-17"), "2026-12-20");
+  assert.equal(nextLinkedInDate("2026-12-29"), "2027-01-01");
+  const cycle = Array.from({length: ROTATION_RUNS}, (_,i) => linkedInPlan(i));
+  assert.ok(cycle.every(slice => slice.length === 4 && slice[0].id === "eod-full"));
+  assert.ok(LINKEDIN_SEARCH_QUERIES.every(q => cycle.flat().some(item => item.id === q.id)));
   const browser = await chromium.launch({ headless: true });
 
   try {
     const page = await browser.newPage();
+    const read = (): Promise<SearchResult> => page.evaluate(READ_SEARCH);
+    await page.setContent(`<p>3 results</p>
+      <div role="button" componentkey="job-card-component-ref-123"><div componentkey="job-card-component-ref-123">
+      Selected, EOD Trainer (Verified job)<br>EOD Trainer<br>Employer<br>Atlanta, GA</div></div>
+      <li><a href="/jobs/view/uxo-technician-456/">UXO Technician</a><p>Example</p><p>Virginia</p></li>
+      <div data-job-id="789">Safety Manager<br>Another employer<br>Utah</div>`);
+    const results = await read();
+    assert.equal(results.count, 3);
+    assert.deepEqual(results.cards.map(x=>x.linkedinJobId).sort(),["123","456","789"]);
+    assert.equal(results.cards[0].companyName,"Employer");
+    assert.equal(results.cards[0].location,"Atlanta, GA");
+    await page.setContent('<p>99+ results</p><p>Different layout</p>');
+    assert.equal((await read()).issue, "unreadable results");
+    await page.setContent('<p>0 results</p>');
+    assert.equal((await read()).issue, undefined);
+    await page.setContent('<main><button>Easy Apply</button><h2>About the job</h2></main>');
+    assert.equal(await page.evaluate(READ_AVAILABILITY),"open");
+    await page.setContent('<main>No longer accepting applications<button>Apply</button></main>');
+    assert.equal(await page.evaluate(READ_AVAILABILITY),"closed");
+    await page.setContent('<main><h2>About the job</h2><button>Apply</button></main>');
+    assert.equal(await page.evaluate(READ_AVAILABILITY),"unknown");
+    const search = new URL(linkedInSearchUrl("UXO","United States", Date.now()-55*86400000));
+    assert.equal(search.searchParams.get("geoId"), "103644278");
+    assert.match(search.searchParams.get("f_TPR")!,/^r475200[01]$/);
+
 
     await page.setContent(`
     <main>

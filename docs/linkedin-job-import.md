@@ -9,7 +9,7 @@ LinkedIn has no public Jobs API. EOD-HUB uses a **local Playwright script** on y
 - Node.js 20+ and this repo cloned
 - Playwright Chromium: `npx playwright install chromium`
 - `.env.local` with `CRON_SECRET` (same as other crons)
-- Optional: `LINKEDIN_IMPORT_API_BASE=https://www.eod-hub.com` (defaults to production)
+- Optional: `LINKEDIN_IMPORT_API_BASE=https://eod-hub.com` (defaults to production)
 
 Apply migration `supabase/migrations/20260714120000_jobs_linkedin_import.sql` before first import.
 
@@ -24,10 +24,13 @@ Log in in the browser window, press Enter in the terminal. Session saves to `~/.
 ## Manual runs
 
 ```bash
-# Scrape only (no DB write)
+# Inspect the schedule without network access
+npx tsx scripts/linkedin-jobs-import.ts --plan
+
+# Scrape only (still consumes the three-day interval)
 npx tsx scripts/linkedin-jobs-import.ts --dry-run --force
 
-# Full import (bypasses 4:30–8 AM window and cooldown)
+# Full import (bypasses only the morning window)
 npx tsx scripts/linkedin-jobs-import.ts --force
 
 # Normal guarded run (4:30–8 AM local, at most every third day)
@@ -38,7 +41,7 @@ npx tsx scripts/linkedin-jobs-import.ts
 
 ## Run-on-wake (recommended)
 
-The script only runs when **local time is 4:30 AM – before 8:00 AM** and **at most once every third calendar day** (`LINKEDIN_MIN_DAYS_BETWEEN_RUNS = 3`). Outside that window it exits immediately with `outside_import_window`.
+The script only runs when **local time is 4:30 AM – before 8:00 AM** and **at most once every third calendar day** (`LINKEDIN_MIN_DAYS_BETWEEN_RUNS = 3`). It reserves the next eligible date before accessing LinkedIn, including failed attempts.
 
 ### Windows (Task Scheduler)
 
@@ -86,11 +89,11 @@ Configured in [`app/lib/linkedin/intakeConfig.ts`](../app/lib/linkedin/intakeCon
 | HMA | demining, mine action, humanitarian mine action, UXO clearance | US, UK, Australia, Ukraine |
 | EOD / UXO (lean intl) | EOD, UXO, Explosive Ordnance Disposal | Same intl list (non-US) |
 
-Past week only (`f_TPR=r604800`). Up to **2 jobs per search** (max **40** total per run). Cards are relevance-prefiltered so most noise never opens a detail page; promising listings still fetch the full description. Results **post to `/api/import-linkedin` after each search** so a late timeout keeps earlier finds. Pacing uses multi-second delays between searches and detail opens.
+Each run checks the nationwide EOD search plus three rotating terms. The importer opens at most two detail pages per search, eight total. Searches pause 60–90 seconds, detail requests 30–45 seconds. The first recovery rotation uses the configured recoverySince date in ~/.eod-hub/linkedin-last-run.json. Later rotations cover 40 days to overlap the full cycle. Only verified open jobs with descriptions are sent for manual review. The dashboard receives a final run summary even when no jobs are submitted. Offline summaries are retried by the next scheduler trigger.
 
 ## API
 
-`POST /api/import-linkedin?secret=$CRON_SECRET` with body:
+`POST /api/import-linkedin` using a Bearer token and this body
 
 ```json
 {
@@ -113,12 +116,7 @@ Past week only (`f_TPR=r604800`). Up to **2 jobs per search** (max **40** total 
 
 | Symptom | Fix |
 |---------|-----|
-| `outside_import_window` | Expected outside 4:30–8 AM; use `--force` for manual runs |
-| `already_ran_recently` | Expected within `LINKEDIN_MIN_DAYS_BETWEEN_RUNS` (every third day); use `--force` only if you accept LinkedIn risk |
-| Session expired | Re-run `--login` |
-| Empty scrape | LinkedIn DOM may have changed — check selectors in `scripts/linkedin-jobs-import.ts` |
-| Import API 401 | Verify `CRON_SECRET` matches production |
-
-Hard exclusions (LinkedIn only, see `app/lib/linkedin/relevance.ts`): counterintelligence, dive locker, air traffic control, personal protection, MQ-9 / Reaper, SERE, HUMINT. Other UAS roles still pass.
-
-Logs: `%USERPROFILE%\.eod-hub\linkedin-import.log` (Windows) or `~/.eod-hub/linkedin-import.log` (macOS)
+| Outside import window or within cooldown | Check --plan for the next eligible date. |
+| Session expired | Re-run --login |
+| Unreadable results | Check app/lib/linkedin/searchCards.ts against the current layout |
+| Import API 401 | Verify CRON_SECRET matches production |

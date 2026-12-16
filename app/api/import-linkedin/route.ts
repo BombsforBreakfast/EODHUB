@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { monitorImport } from "../../lib/server/jobImportHealth";
 import { NextRequest, NextResponse } from "next/server";
 import { autoApproveAfterImport } from "../../lib/server/autoApproveExplicitJobs";
@@ -94,6 +95,13 @@ function normalizeCandidate(raw: LinkedInImportPayload): NormalizedCandidate | n
   };
 }
 
+const counter = z.number().int().min(0).max(100000);
+const report = z.strictObject({
+  status: z.enum(["failed", "partial", "ok", "empty"]),
+  imported: counter, refreshed: counter, skipped: counter, errors: counter,
+  stage: z.enum(["session", "network", "search", "unreadable results", "unrecognized search", "detail", "submission", "complete", "browser"]),
+});
+
 export async function POST(req: NextRequest) {
   if (!authorize(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -110,6 +118,17 @@ export async function POST(req: NextRequest) {
     body = (await req.json()) as { jobs?: LinkedInImportPayload[] };
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  // Local failures and zero-card runs never reach the normal batch handler.
+  if (req.nextUrl.searchParams.get("report") === "1") {
+    const result = report.safeParse(body);
+    if (!result.success) return NextResponse.json({ error: "Invalid run report" }, { status: 400 });
+    const db = createClient(supabaseUrl, serviceRoleKey);
+    const { error } = await db.from("job_import_runs").insert({
+      ...result.data, source: "linkedin", finished_at: new Date().toISOString(),
+    });
+    return NextResponse.json({ recorded: !error }, { status: error ? 503 : 200 });
   }
 
   const rawJobs = Array.isArray(body.jobs) ? body.jobs : [];

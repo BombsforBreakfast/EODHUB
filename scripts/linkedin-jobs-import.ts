@@ -4,27 +4,26 @@
  * Usage:
  *   npx tsx scripts/linkedin-jobs-import.ts --login     # one-time LinkedIn login
  *   npx tsx scripts/linkedin-jobs-import.ts --dry-run   # scrape only, no API POST
- *   npx tsx scripts/linkedin-jobs-import.ts --force     # bypass 4:30–8 AM window + cooldown
+ *   npx tsx scripts/linkedin-jobs-import.ts --force     # allow outside morning window (cooldown still applies)
  *   npx tsx scripts/linkedin-jobs-import.ts             # normal run (guarded)
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+import { unlinkSync, renameSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
 import { homedir } from "os";
 import { join, resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { chromium, type BrowserContext, type Page } from "playwright";
+import { READ_SEARCH, type SearchResult } from "../app/lib/linkedin/searchCards";
+import { chromium, type Page } from "playwright";
 import {
   LINKEDIN_DELAY_BETWEEN_DETAILS_MS,
   LINKEDIN_DELAY_BETWEEN_SEARCHES_MS,
   LINKEDIN_IMPORT_WINDOW_END_MINUTES,
   LINKEDIN_IMPORT_WINDOW_START_MINUTES,
-  LINKEDIN_JOBS_PER_SEARCH,
+  linkedInPlan, nextLinkedInDate, ROTATION_RUNS,
   LINKEDIN_MAX_JOBS_PER_QUERY,
   LINKEDIN_MAX_JOBS_PER_RUN,
   LINKEDIN_MIN_DAYS_BETWEEN_RUNS,
-  LINKEDIN_SEARCH_QUERIES,
 } from "../app/lib/linkedin/intakeConfig";
 import {
-  canonicalLinkedInJobUrl,
   linkedInSearchUrl,
   parseLinkedInJobIdFromUrl,
 } from "../app/lib/linkedin/linkedinJob";
@@ -35,60 +34,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, "..");
 const stateDir = join(homedir(), ".eod-hub");
 const authPath = join(stateDir, "linkedin-auth.json");
+const reportPath = join(stateDir, "linkedin-unsent-report.json");
 const lastRunPath = join(stateDir, "linkedin-last-run.json");
-
-// Plain strings — tsx injects __name into page.evaluate() callbacks and breaks Playwright.
-const SCRAPE_LINKEDIN_SEARCH_RESULTS = `(() => {
-  const results = [];
-  const cards = document.querySelectorAll(
-    'li.scaffold-layout__list-item, li.jobs-search-results__list-item, div.job-search-card, div.base-card',
-  );
-
-  for (const el of cards) {
-    const link =
-      el.querySelector('a[href*="/jobs/view/"]') ??
-      el.querySelector('a.base-card__full-link');
-    if (!link || !link.href) continue;
-
-    const match = link.href.match(/\\/jobs\\/view\\/(\\d+)/i);
-    if (!match) continue;
-
-    const title =
-      el.querySelector('.base-search-card__title')?.textContent?.trim() ??
-      el.querySelector('.job-card-list__title')?.textContent?.trim() ??
-      link.textContent?.trim() ??
-      '';
-
-    const companyName =
-      el.querySelector('.base-search-card__subtitle')?.textContent?.trim() ??
-      el.querySelector('.job-card-container__company-name')?.textContent?.trim() ??
-      el.querySelector('.artdeco-entity-lockup__subtitle')?.textContent?.trim() ??
-      '';
-
-    const locationText =
-      el.querySelector('.job-search-card__location')?.textContent?.trim() ??
-      el.querySelector('.artdeco-entity-lockup__caption')?.textContent?.trim() ??
-      '';
-
-    const description =
-      el.querySelector('.job-search-card__snippet')?.textContent?.trim() ??
-      el.querySelector('.base-search-card__metadata')?.textContent?.trim() ??
-      '';
-
-    if (!title) continue;
-
-    results.push({
-      linkedinJobId: match[1],
-      title,
-      companyName,
-      location: locationText,
-      description,
-      applyUrl: 'https://www.linkedin.com/jobs/view/' + match[1] + '/',
-    });
-  }
-
-  return results;
-})()`;
 
 type ScrapedJob = {
   linkedinJobId: string;
@@ -160,56 +107,26 @@ function todayKey(): string {
   return `${y}-${m}-${day}`;
 }
 
-/** Local calendar days between YYYY-MM-DD keys (noon-anchored to avoid DST edge cases). */
-function calendarDaysBetween(earlierKey: string, laterKey: string): number {
-  const a = new Date(`${earlierKey}T12:00:00`);
-  const b = new Date(`${laterKey}T12:00:00`);
-  return Math.floor((b.getTime() - a.getTime()) / 86_400_000);
+type Schedule = {
+  date?: string;
+  nextRun?: string;
+  recoverySince?: string;
+  pass?: number;
+  seen?: string[];
+};
+
+function schedule(): Schedule {
+  if (!existsSync(lastRunPath)) return {};
+  const saved: Schedule = JSON.parse(readFileSync(lastRunPath, "utf8").replace(/^\uFEFF/, ""));
+  if (!saved.date && !saved.nextRun) throw new Error("Invalid LinkedIn schedule");
+  return saved;
 }
 
-function hasRunTooRecently(): boolean {
-  if (!existsSync(lastRunPath)) return false;
-  try {
-    const raw = readFileSync(lastRunPath, "utf8").replace(/^\uFEFF/, "");
-    const parsed = JSON.parse(raw) as { date?: string };
-    if (!parsed.date || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.date)) return false;
-    const days = calendarDaysBetween(parsed.date, todayKey());
-    return days < LINKEDIN_MIN_DAYS_BETWEEN_RUNS;
-  } catch {
-    return false;
-  }
-}
-
-function markRunToday() {
-  mkdirSync(stateDir, { recursive: true });
-  writeFileSync(
-    lastRunPath,
-    JSON.stringify(
-      {
-        date: todayKey(),
-        at: new Date().toISOString(),
-        minDaysBetweenRuns: LINKEDIN_MIN_DAYS_BETWEEN_RUNS,
-      },
-      null,
-      2,
-    ),
-  );
-}
-
-async function waitForNetwork(timeoutMs = 60_000): Promise<void> {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    try {
-      const res = await fetch("https://www.linkedin.com/robots.txt", {
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (res.ok) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 2_000));
-  }
-  throw new Error("Network unavailable — could not reach LinkedIn.");
+function saveSchedule(state: Schedule) {
+  mkdirSync(stateDir, {recursive:true});
+  const tmp = lastRunPath + "." + process.pid + ".tmp";
+  writeFileSync(tmp, JSON.stringify(state, null, 2));
+  renameSync(tmp, lastRunPath);
 }
 
 async function runLogin() {
@@ -262,290 +179,183 @@ async function runLogin() {
   }
 }
 
-async function assertLoggedIn(page: Page) {
-  await page.goto("https://www.linkedin.com/feed/", { waitUntil: "domcontentloaded", timeout: 60_000 });
-  await page.waitForTimeout(2_000);
-  const url = page.url();
-  if (url.includes("/login") || url.includes("/checkpoint")) {
-    throw new Error(
-      "LinkedIn session expired or checkpoint required. Re-run: npx tsx scripts/linkedin-jobs-import.ts --login",
-    );
-  }
+type Stage = "session" | "network" | "search" | "unreadable results" | "unrecognized search" | "detail" | "submission" | "complete" | "browser";
+const totals = { imported: 0, refreshed: 0, skipped: 0, errors: 0 };
+let stage: Stage = "session";
+let firstIssue: Stage | undefined;
+function issue(reason: Stage) {
+  firstIssue ??= reason;
+  totals.errors++;
+  console.warn("LinkedIn intake issue:", reason);
 }
 
-async function scrapeSearchPage(
-  page: Page,
-  keywords: string,
-  location: string,
-  searchQuery: string,
-  seen: Set<string>,
-): Promise<ScrapedJob[]> {
-  const url = linkedInSearchUrl(keywords, location);
-  try {
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  } catch (err) {
-    console.warn(
-      `  ! search page timeout/fail for ${keywords} (${location}): ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-    return [];
-  }
-  await page.waitForTimeout(randomDelayMs(2_000, 3_500));
-
-  // Light scroll — enough for a short card list without endless loading.
-  for (let i = 0; i < 2; i++) {
-    await page.mouse.wheel(0, 700);
-    await page.waitForTimeout(randomDelayMs(900, 1_600));
-  }
-
-  const raw = (await page.evaluate(SCRAPE_LINKEDIN_SEARCH_RESULTS)) as Array<{
-    linkedinJobId: string;
-    title: string;
-    companyName: string;
-    location: string;
-    description: string;
-    applyUrl: string;
-  }>;
-
-  const jobs: ScrapedJob[] = [];
-  for (const item of raw.slice(0, LINKEDIN_JOBS_PER_SEARCH)) {
-    if (jobs.length >= LINKEDIN_MAX_JOBS_PER_QUERY) break;
-
-    const jobId = parseLinkedInJobIdFromUrl(item.applyUrl) ?? item.linkedinJobId;
-    if (seen.has(jobId)) continue;
-
-    const title = cleanLinkedInJobTitle(item.title);
-
-    // Card-level prefilter: skip detail pages for obvious noise.
-    const cardRelevance = scoreLinkedInJob(
-      {
-        title,
-        description: item.description || "",
-        companyName: item.companyName || "",
-      },
-      { searchQuery },
-    );
-    if (!cardRelevance.relevant) {
-      const why = cardRelevance.reasons[0] ?? "not relevant";
-      console.log(`  − skip card: ${title} (${why})`);
-      continue;
-    }
-
-    let detail: Awaited<ReturnType<typeof scrapeLinkedInJobDetailPage>>;
-    try {
-      detail = await scrapeLinkedInJobDetailPage(page, item.applyUrl);
-    } catch (err) {
-      console.warn(
-        `  ! detail timeout/fail for ${item.applyUrl}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      await page.waitForTimeout(
-        randomDelayMs(LINKEDIN_DELAY_BETWEEN_DETAILS_MS.min, LINKEDIN_DELAY_BETWEEN_DETAILS_MS.max),
-      );
-      continue;
-    }
-
-    const description = detail.description || item.description;
-    const companyName = detail.companyName || item.companyName;
-    const jobLocation = detail.location || item.location;
-
-    const relevance = scoreLinkedInJob(
-      {
-        title: detail.title || title,
-        description,
-        companyName,
-      },
-      { searchQuery },
-    );
-    if (!relevance.relevant) {
-      const why = relevance.reasons[0] ?? "not relevant";
-      console.log(`  − skip: ${detail.title || title} (${why})`);
-      await page.waitForTimeout(
-        randomDelayMs(LINKEDIN_DELAY_BETWEEN_DETAILS_MS.min, LINKEDIN_DELAY_BETWEEN_DETAILS_MS.max),
-      );
-      continue;
-    }
-
-    jobs.push({
-      linkedinJobId: jobId,
-      title: detail.title || title,
-      companyName: companyName || "Unknown employer",
-      location: jobLocation,
-      description,
-      applyUrl: canonicalLinkedInJobUrl(jobId),
-      searchQuery,
-      relevanceScore: relevance.score,
-    });
-
-    await page.waitForTimeout(
-      randomDelayMs(LINKEDIN_DELAY_BETWEEN_DETAILS_MS.min, LINKEDIN_DELAY_BETWEEN_DETAILS_MS.max),
-    );
-  }
-
-  return jobs;
-}
-
-async function postToImportApi(jobs: ScrapedJob[]) {
+async function submit(payload: unknown, report = false) {
   const secret = process.env.CRON_SECRET?.trim();
-  if (!secret) throw new Error("Missing CRON_SECRET in .env.local");
-
-  const base =
-    process.env.LINKEDIN_IMPORT_API_BASE?.trim() ||
-    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
-    "https://www.eod-hub.com";
-
-  const res = await fetch(
-    `${base.replace(/\/$/, "")}/api/import-linkedin?secret=${encodeURIComponent(secret)}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ jobs }),
-    },
-  );
-
-  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    throw new Error(typeof body.error === "string" ? body.error : `Import API HTTP ${res.status}`);
-  }
-  return body;
+  if (!secret) throw new Error("Missing CRON_SECRET");
+  const base = process.env.LINKEDIN_IMPORT_API_BASE?.trim() || process.env.NEXT_PUBLIC_SITE_URL?.trim() || "https://eod-hub.com";
+  const url = new URL("/api/import-linkedin", base);
+  if (report) url.searchParams.set("report", "1");
+  const response = await fetch(url, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(125000),
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error("LinkedIn import HTTP " + response.status);
+  return response.json();
 }
 
-type RunTotals = {
-  scraped: number;
-  postedBatches: number;
-  apiResponses: Array<Record<string, unknown>>;
-};
+function checkSession(page: Page) {
+  if (/\/(login|authwall|checkpoint|challenge|signup)\b/.test(new URL(page.url()).pathname)) {
+    stage = "session";
+    throw new Error("LinkedIn login or verification required");
+  }
+}
 
-/**
- * Scrape query-by-query and POST each non-empty batch immediately so a late
- * timeout still keeps earlier finds.
- */
-async function scrapeAndImportIncrementally(
-  context: BrowserContext,
-  options: { dryRun: boolean },
-): Promise<RunTotals> {
-  const page = await context.newPage();
-  await assertLoggedIn(page);
-
-  const seen = new Set<string>();
-  const totals: RunTotals = { scraped: 0, postedBatches: 0, apiResponses: [] };
-  let marked = false;
-
-  try {
-    for (const query of LINKEDIN_SEARCH_QUERIES) {
-      if (totals.scraped >= LINKEDIN_MAX_JOBS_PER_RUN) break;
-
-      console.log(`Searching LinkedIn: ${query.keywords} (${query.location})…`);
-      const batch = await scrapeSearchPage(
-        page,
-        query.keywords,
-        query.location,
-        query.id,
-        seen,
-      );
-
-      const fresh: ScrapedJob[] = [];
-      for (const job of batch) {
-        if (totals.scraped + fresh.length >= LINKEDIN_MAX_JOBS_PER_RUN) break;
-        if (seen.has(job.linkedinJobId)) continue;
-        seen.add(job.linkedinJobId);
-        fresh.push(job);
-      }
-
-      if (fresh.length > 0) {
-        totals.scraped += fresh.length;
-        for (const job of fresh) {
-          const descNote =
-            job.description.length > 0 ? `${job.description.length} chars` : "no description";
-          console.log(`  + [${job.relevanceScore}] ${job.title} — ${job.companyName} (${descNote})`);
-        }
-
-        if (options.dryRun) {
-          console.log(`  dry-run — would post ${fresh.length} job(s)`);
-        } else {
-          const result = await postToImportApi(fresh);
-          totals.postedBatches += 1;
-          totals.apiResponses.push(result);
-          console.log(`  posted batch (${fresh.length}):`, JSON.stringify(result));
-          if (!marked) {
-            markRunToday();
-            marked = true;
-          }
-        }
-      }
-
-      await page.waitForTimeout(
-        randomDelayMs(
-          LINKEDIN_DELAY_BETWEEN_SEARCHES_MS.min,
-          LINKEDIN_DELAY_BETWEEN_SEARCHES_MS.max,
-        ),
-      );
+const important = /\b(?:eod|uxo|explosives?|ordnance|deminer|demining|mine action|munitions response|bomb tech\w*|iedd|c-ied|counter[- ]ied|cwmd|c-wmd|eore)\b/i;
+async function collect(page: Page, since: number, dry: boolean, state: Schedule) {
+  const seen = new Set(state.seen ?? []);
+  let details = 0;
+  let submitted = 0;
+  let searches = 0;
+  let completedSearches = 0;
+  const queries = linkedInPlan(state.pass ?? 0);
+  for (const query of queries) {
+    if (details >= LINKEDIN_MAX_JOBS_PER_RUN) break;
+    if (searches++) await page.waitForTimeout(randomDelayMs(LINKEDIN_DELAY_BETWEEN_SEARCHES_MS.min, LINKEDIN_DELAY_BETWEEN_SEARCHES_MS.max));
+    stage = "search";
+    const url = linkedInSearchUrl(query.keywords, query.location, since);
+    console.log("Searching", query.keywords, query.location);
+    const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 }).catch(() => null);
+    checkSession(page);
+    if (response && [403,429].includes(response.status())) throw new Error("LinkedIn restricted the search. Stopping.");
+    if (!response?.ok()) {
+      issue(response ? "search" : "network");
+      break;
     }
-  } finally {
-    await page.close();
+    await page.waitForTimeout(3500);
+    let result: SearchResult = await page.evaluate(READ_SEARCH);
+    if (result.issue) {
+      await page.waitForTimeout(5000);
+      checkSession(page);
+      result = await page.evaluate(READ_SEARCH);
+    }
+    console.log("Results", result.count, "cards", result.cards.length);
+    if (result.issue) {
+      issue(result.issue);
+      break;
+    }
+    completedSearches++;
+    const rank = (s: string) => important.test(s) ? 2 : scoreLinkedInJob({title:s,companyName:"",description:""}).score ? 1 : 0;
+    const cards = result.cards.filter(c => !seen.has(c.linkedinJobId))
+      .sort((a,b) => rank(b.title) - rank(a.title));
+    const batch: ScrapedJob[] = [];
+    for (const card of cards.slice(0, LINKEDIN_MAX_JOBS_PER_QUERY)) {
+      if (details >= LINKEDIN_MAX_JOBS_PER_RUN) break;
+      details++;
+      stage = "detail";
+      await page.waitForTimeout(randomDelayMs(LINKEDIN_DELAY_BETWEEN_DETAILS_MS.min, LINKEDIN_DELAY_BETWEEN_DETAILS_MS.max));
+      const detail = await scrapeLinkedInJobDetailPage(page, card.applyUrl).catch(error => {
+        if (error.message === "LinkedIn restricted access") throw error;
+        return null;
+      });
+      checkSession(page);
+      if (!detail) { issue("detail"); continue; }
+      if (detail.availability === "closed") { seen.add(card.linkedinJobId); totals.skipped++; continue; }
+      if (detail.availability !== "open" || !detail.description || parseLinkedInJobIdFromUrl(page.url()) !== card.linkedinJobId) {
+        issue("detail"); continue;
+      }
+      seen.add(card.linkedinJobId);
+      const title = cleanLinkedInJobTitle(card.title.endsWith("...") && detail.title ? detail.title : card.title);
+      const companyName = detail.companyName || card.companyName;
+      const description = detail.description;
+      const relevance = scoreLinkedInJob({ title, description, companyName }, {searchQuery:query.id});
+      if (!relevance.relevant || (!relevance.score && !important.test(title + " " + description))) {
+        totals.skipped++;
+        continue;
+      }
+      batch.push({ ...card, title, companyName, description, location:detail.location || card.location,
+        searchQuery:query.id, relevanceScore:relevance.score });
+    }
+    if (!batch.length) continue;
+    for (const job of batch) console.log("Active:",job.title,"—",job.companyName);
+    submitted += batch.length;
+    if (dry) continue;
+    stage = "submission";
+    const saved = await submit({ jobs:batch });
+    if (saved.autoApproved !== 0 || !Number.isInteger(saved.imported)) throw new Error("Unexpected import result");
+    totals.imported += saved.imported;
+    totals.refreshed += saved.refreshed;
+    totals.skipped += saved.skipped;
+    if (saved.errors?.length) issue("submission");
+    console.log("Cumulative", JSON.stringify(totals));
   }
-
-  // Completed a full (or emptied) pass with no imports — still stamp the day so
-  // guarded retries don't keep hammering LinkedIn.
-  if (!options.dryRun && !marked) {
-    markRunToday();
+  if (!dry) {
+    state.seen = [...seen].slice(-500);
+    if (completedSearches === queries.length && !totals.errors) state.pass = (state.pass ?? 0) + 1;
+    if ((state.pass ?? 0) >= ROTATION_RUNS) delete state.recoverySince;
+    saveSchedule(state);
   }
-
-  return totals;
+  console.log("Completed", searches, "searches;", submitted, "active candidates");
 }
 
 async function main() {
   loadEnvLocal();
   const flags = parseFlags(process.argv.slice(2));
-
-  if (flags.login) {
-    await runLogin();
+  if (flags.login) return runLogin();
+  const state = schedule();
+  const today = todayKey();
+  const due = state.nextRun ?? (state.date && nextLinkedInDate(state.date));
+  const since = state.recoverySince ? Date.parse(state.recoverySince + "T00:00:00Z") :
+    Date.now() - (ROTATION_RUNS * LINKEDIN_MIN_DAYS_BETWEEN_RUNS + 1) * 86400000;
+  if (process.argv.includes("--plan")) {
+    console.log({ due, since: new Date(since).toISOString(), queries: linkedInPlan(state.pass ?? 0) });
     return;
   }
-
-  if (!flags.force) {
-    if (!isInImportWindow()) {
-      console.log("outside_import_window — skipping (use --force to override)");
-      return;
-    }
-    if (hasRunTooRecently()) {
-      console.log(
-        `already_ran_recently — skipping (need ${LINKEDIN_MIN_DAYS_BETWEEN_RUNS}+ calendar days; use --force to override)`,
-      );
-      return;
-    }
+  // A later scheduler trigger can deliver offline failures without visiting LinkedIn.
+  if (!flags.dryRun && existsSync(reportPath)) {
+    try {
+      await submit(JSON.parse(readFileSync(reportPath, "utf8")), true);
+      unlinkSync(reportPath);
+    } catch { console.warn("Previous LinkedIn report still pending"); }
   }
-
-  if (!existsSync(authPath)) {
-    console.error(`No LinkedIn session at ${authPath}. Run with --login first.`);
-    process.exit(1);
+  if ((due && today < due) || (!flags.force && !isInImportWindow())) {
+    console.log("Outside import window or within cooldown", due);
+    return;
   }
-
-  await waitForNetwork();
-
-  const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext({ storageState: authPath });
-  let totals: RunTotals = { scraped: 0, postedBatches: 0, apiResponses: [] };
-
+  // Claim before network access so failed and interrupted runs also cool down.
+  state.date = today;
+  state.nextRun = nextLinkedInDate(today);
+  mkdirSync(stateDir, {recursive:true});
+  const claim = join(stateDir, "linkedin-attempt-" + today);
+  try { writeFileSync(claim, today, { flag: "wx" }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+    throw error;
+  }
+  saveSchedule(state);
   try {
-    totals = await scrapeAndImportIncrementally(context, { dryRun: flags.dryRun });
-  } finally {
-    await browser.close();
+    if (!existsSync(authPath)) throw new Error("No LinkedIn session");
+    stage = "browser";
+    const browser = await chromium.launch({headless:true});
+    try {
+      stage = "session";
+      const context = await browser.newContext({storageState:authPath});
+      const page = await context.newPage();
+      await collect(page, since, flags.dryRun, state);
+    } finally { await browser.close(); }
+  } catch (error) {
+    issue(stage);
+    console.warn(error instanceof Error ? error.message.split("\n")[0] : "Importer failed");
   }
-
-  console.log(
-    `Done. Scraped ${totals.scraped} relevant job(s) across ${totals.postedBatches} posted batch(es).`,
-  );
-  if (flags.dryRun) {
-    console.log("Dry run — nothing written to the import API.");
+  const status = totals.errors ? (totals.imported || totals.refreshed ? "partial" : "failed") :
+    totals.imported || totals.refreshed ? "ok" : "empty";
+  const report = { ...totals, status, stage: firstIssue ?? "complete" };
+  console.log("LinkedIn summary", JSON.stringify(report));
+  if (!flags.dryRun) {
+    writeFileSync(reportPath, JSON.stringify(report));
+    await submit(report,true);
+    unlinkSync(reportPath);
   }
+  if (totals.errors) process.exitCode = 1;
 }
-
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+main().catch(error => { console.error(error.message); process.exitCode = 1; });
