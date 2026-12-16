@@ -15,6 +15,8 @@ test("protected evidence survives generic titles without treating boilerplate as
   assert.equal(jobFit("Analyst", "EOD (i.e., start date)"), "low");
   assert.equal(jobFit("Accountant", "Founded by an EOD technician."), "low");
   assert.equal(jobFit("Ammunition Inspector"), "possible");
+  assert.equal(jobFit("Psychologist", "Center for Women’s Mood Disorders ( CWMD )."), "low");
+  assert.equal(jobFit("Policy Analyst", "Support CWMD strategy."), "high");
 });
 
 test("new openings return for review while old links and pending replacements remain protected", () => {

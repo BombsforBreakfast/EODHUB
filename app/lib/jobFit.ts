@@ -10,7 +10,8 @@ export function jobFit(title: string, description = "") {
   const role = normalizeJobPhrase(title);
   const body = description.replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
     .replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|#160);/gi, " ");
-  const evidence = body.replace(/center for women.s mood disorders\s*\(cwmd\)/gi, "mood disorders").replace(/eod\s*\(i\.e\.,?\s*start date\)/gi, "start date").split(/[.;\n]/).map(normalizeJobPhrase).filter(s =>
+  const evidence = body.replace(/eod\s*\(i\.e\.,?\s*start date\)/gi, "start date").split(/[.;\n]/).map(normalizeJobPhrase)
+    .map(s => s.replace(/\bcenter for women s mood disorders cwmd\b/g, "mood disorders")).filter(s =>
     !/\b(?:services (?:include|to department)|our clients include|our customers include|founded by|about our company|equal opportunity employer|entry on duty|end of day|eod i e start date|by eod|before eod|at eod|eod date)\b/.test(s));
   if (direct.test(role.replace(/center for women s mood disorders cwmd/g, "mood disorders")) || /\beod\b/.test(role) || evidence.some(s => direct.test(s) || duty.test(s))) return "high";
   if (adjacent.test(role) || evidence.some(s => adjacent.test(s) || /\beod\b/.test(s))) return "possible";
