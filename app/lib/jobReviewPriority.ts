@@ -1,3 +1,4 @@
+import { jobFit } from "./jobFit";
 import { positiveJobSignals } from "./jobPositiveSignals";
 import type { JobReviewPreferences } from "./jobReviewPreferences";
 import {jobMissionPriority} from "./jobMissionPriority";
@@ -14,10 +15,17 @@ function clean(text: string): string {
 export function scoreJobReview(job: ReviewableJob, preferences?: JobReviewPreferences) {
   const result = positiveJobSignals(job.title ?? "", job.description || job.og_description || "");
   const mission = jobMissionPriority(clean(job.title ?? ""), clean(job.description || job.og_description || ""), preferences?.priorities ?? [], job.id);
-  const score = Math.max(job.gold_highlight ? 100 : 0, mission.score, result.score);
+  const band: JobReviewBand = job.gold_highlight || mission.score >= 90 ? "high" : jobFit(job.title ?? "", job.description || job.og_description || "");
+  const score = band === "high"
+    ? Math.max(job.gold_highlight ? 100 : 70, mission.score, result.score)
+    : band === "possible" ? Math.max(40, Math.min(69, result.score)) : 0;
+  const reasons = result.reasons.filter(reason => parseInt(reason, 10) <= score);
+  if (mission.reason) reasons.unshift(mission.reason);
+  if (job.gold_highlight) reasons.unshift("100: Manually selected Gold highlight");
+  if (!reasons.length) reasons.push(band === "high" ? "Direct mission evidence" :
+    band === "possible" ? "Transferable skills" : "No clear mission evidence. Retained for manual review.");
   return {
-    score, band: (score >= 70 ? "high" : score >= 40 ? "possible" : "low") as JobReviewBand,
-    reasons: [...(job.gold_highlight ? ["100: Manually selected Gold highlight"] : []), ...(mission.reason ? [mission.reason] : []), ...result.reasons, ...(score ? [] : ["No positive signal; retained for manual review"])],
+    score, band, reasons,
     matchedKeywords: result.matchedKeywords,
   };
 }

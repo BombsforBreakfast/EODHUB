@@ -40,7 +40,7 @@ test("SOAE qualification wording scores 100 when present, including desired qual
     assert.equal(scoreJobReview({id:"soae",title,description}).score,100,description);
   }
   for(const description of ["EOD qualification is not required.","Experience working with EOD-qualified personnel.","Our company was founded by an Explosive Ordnance Disposal qualified veteran."]){
-    assert.equal(scoreJobReview({id:"soae",title,description}).score,description.includes("Explosive Ordnance Disposal")?100:70,description);
+    assert.equal(scoreJobReview({id:"soae",title,description}).score,description.includes("founded by")?0:70,description);
   }
   assert.ok(scoreJobReview({id:"soae",title,description:"Project analyst supporting threat reduction."}).score<70,"A title alone does not claim an omitted qualification");
 });

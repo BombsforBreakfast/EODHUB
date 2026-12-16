@@ -1,3 +1,4 @@
+import { monitorImport } from "../../lib/server/jobImportHealth";
 import { NextRequest, NextResponse } from "next/server";
 import { autoApproveAfterImport } from "../../lib/server/autoApproveExplicitJobs";
 import { filterRememberedJobs, loadJobImportMemory, type JobImportMemory } from "../../lib/server/jobImportMemory";
@@ -42,6 +43,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  return monitorImport("reliefweb", runImport);
+}
+
+async function runImport() {
   const appName = process.env.RELIEFWEB_APP_NAME?.trim();
   if (!appName) {
     return NextResponse.json({
@@ -72,7 +77,7 @@ export async function GET(req: NextRequest) {
   try {
     importMemory = await loadJobImportMemory(supabase);
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
+    return NextResponse.json({ stage: "review memory", error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
   }
   const createdAfter = formatReliefWebFilterDate(
     new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000)

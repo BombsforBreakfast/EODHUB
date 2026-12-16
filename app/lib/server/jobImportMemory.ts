@@ -1,3 +1,4 @@
+import { jobFit } from "../jobFit";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { jobListingCutoffIso } from "../jobRetention";
 import { chunkArray, JOB_IMPORT_WRITE_CHUNK } from "../jobImportBatch";
@@ -6,6 +7,9 @@ import { loadJobTypeExclusions } from "./jobReviewPreferences";
 import { jobImportExclusionReason } from "../jobImportExclusions";
 
 export type JobMemoryIdentity = {
+  description?: string | null;
+  posted?: string | null;
+  postedAt?: string | null;
   title: string;
   companyName: string;
   location?: string | null;
@@ -22,7 +26,8 @@ export type JobMemoryRow = {
   created_at: string;
 };
 
-function normalized(value: string): string {
+function normalized(value: string | undefined | null): string {
+  if (typeof value !== "string") return "";
   return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
@@ -33,7 +38,7 @@ export function jobMemoryKeys(job: JobMemoryIdentity): string[] {
   const company = normalized(job.companyName);
   const location = normalized(job.location ?? "");
   // Require all three: a generic title or employer alone must not block a new role.
-  if (title && company && location) keys.push(`role:${JSON.stringify([title, company, location])}`);
+  if (title && company && company !== "employer not disclosed" && location) keys.push(`role:${JSON.stringify([title, company, location])}`);
   if (job.applyUrl) {
     try {
       const url = new URL(job.applyUrl);
@@ -53,8 +58,28 @@ export function jobMemoryKeys(job: JobMemoryIdentity): string[] {
   return keys;
 }
 
+type Decision = { id: string; rejected: boolean; created: number; url?: string };
+
+function newPosting(job: JobMemoryIdentity, old: Decision, url?: string) {
+  if (!url || !old.url || url === old.url) return false;
+  const posted = Date.parse(job.posted ?? job.postedAt ?? "");
+  if (posted > old.created) {
+    // Adzuna can reissue the same ad under a new ID every few days.
+    // Surface direct matches immediately and space out ambiguous repeats.
+    return !url.startsWith("url:https://adzuna.com/") ||
+      posted - old.created >= 30 * 86400000 || jobFit(job.title, job.description ?? "") === "high";
+  }
+  // Government announcement numbers identify distinct vacancies. Aggregator
+  // links change more often, so allow a cooldown without a posting date.
+  if (/^url:https?:\/\/usajobs\.gov\/job\/\d+$/.test(url) &&
+      /^url:https?:\/\/usajobs\.gov\/job\/\d+$/.test(old.url)) return true;
+  return !Number.isFinite(posted) && Date.now() - old.created > 30 * 86400000;
+}
+
 export class JobImportMemory {
-  private readonly decisions = new Map<string, { id: string; rejected: boolean }>();
+  private readonly decisions = new Map<string, Decision>();
+  private readonly approved = new Map<string, Decision>();
+  private readonly pendingUrls = new Map<string, string>();
   private readonly pending = new Map<string, Set<string>>();
   readonly refreshedIds = new Set<string>();
   readonly retiredIds = new Set<string>();
@@ -63,7 +88,9 @@ export class JobImportMemory {
     const cutoff = jobListingCutoffIso(nowMs);
     for (const row of rows) {
       const keys = jobMemoryKeys({ title: row.title ?? "", companyName: row.company_name ?? "", location: row.location, applyUrl: row.apply_url });
+      const url = keys.find(key => key.startsWith("url:"));
       if (!row.is_rejected && !row.is_approved) {
+        if (url) this.pendingUrls.set(row.id, url);
         for (const key of keys) {
           const ids = this.pending.get(key) ?? new Set<string>();
           ids.add(row.id);
@@ -73,25 +100,36 @@ export class JobImportMemory {
       }
       if (!row.is_rejected && !(row.is_approved && row.created_at >= cutoff)) continue;
       for (const key of keys) {
-        if (!this.decisions.get(key)?.rejected) this.decisions.set(key, { id: row.id, rejected: row.is_rejected === true });
+        const decision = { id: row.id, rejected: !!row.is_rejected, created: Date.parse(row.created_at), url };
+        if (!decision.rejected) this.approved.set(key, decision);
+        const old = this.decisions.get(key);
+        if (!old?.rejected || (decision.rejected && decision.created > old.created)) this.decisions.set(key, decision);
       }
     }
   }
 
   match(identity: JobMemoryIdentity): { id: string; rejected: boolean } | undefined {
-    const matches = jobMemoryKeys(identity).flatMap(key => this.decisions.has(key) ? [this.decisions.get(key)!] : []);
-    return matches.find(match => match.rejected) ?? matches[0];
+    const keys = jobMemoryKeys(identity);
+    const url = keys.find(key => key.startsWith("url:"));
+    const exact = url && this.decisions.get(url);
+    if (exact) return exact;
+    const role = keys.find(key => key.startsWith("role:"));
+    if (!role) return;
+    const previous = this.decisions.get(role);
+    if (previous?.rejected && newPosting(identity, previous, url)) return this.approved.get(role);
+    return previous;
   }
 
   rememberApproval(identity: JobMemoryIdentity, id: string): void {
     for (const key of jobMemoryKeys(identity)) {
-      if (!this.decisions.get(key)?.rejected) this.decisions.set(key, { id, rejected: false });
+      if (!this.decisions.get(key)?.rejected) this.decisions.set(key, { id, rejected: false, created: Date.now() });
     }
   }
 
   pendingDuplicateIds(identity: JobMemoryIdentity): string[] {
+    const url = jobMemoryKeys(identity).find(key => key.startsWith("url:"));
     return [...new Set(jobMemoryKeys(identity).flatMap(key => [...(this.pending.get(key) ?? [])]))]
-      .filter(id => !this.retiredIds.has(id));
+      .filter(id => !this.retiredIds.has(id) && (!url || !this.pendingUrls.has(id) || this.pendingUrls.get(id) === url));
   }
 }
 
@@ -127,7 +165,11 @@ export async function filterRememberedJobs<T>(
 
     const match = state.match(candidateIdentity);
     // Explicit rules block new titles; existing approved listings keep refreshing.
-    if (!match && (jobImportExclusionReason(candidateIdentity.title) || excludedJobType(candidateIdentity.title, state.exclusions))) { skipped++; continue; }
+    if (!match && (jobImportExclusionReason(candidateIdentity.title) || excludedJobType(candidateIdentity.title, state.exclusions)) &&
+        jobFit(candidateIdentity.title, candidateIdentity.description ?? "") !== "high") {
+      skipped++;
+      continue;
+    }
     if (!match) retained.push(candidate);
     else {
       for (const id of state.pendingDuplicateIds(candidateIdentity)) duplicateIds.add(id);

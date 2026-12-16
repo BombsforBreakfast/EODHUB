@@ -7,7 +7,7 @@ test("exclusions require admin and a fresh exact-title preview; approved/communi
  process.env.NEXT_PUBLIC_SUPABASE_URL="https://db.example";process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY="test";process.env.SUPABASE_SERVICE_ROLE_KEY="test";
  let admin=false,failBulkRemoval=false;const writes:string[]=[],rules:{id:string;phrase:string}[]=[];
  const make=(id:string,title:string,extra={})=>({id,title,source_type:"adzuna",is_approved:false,is_rejected:false,...extra});
- const rows=[make("one","Program Manager"),make("two","PROGRAM-MANAGER"),make("senior","Senior Program Manager"),make("approved","Program Manager",{is_approved:true}),make("community","Program Manager",{source_type:"community"}),make("body","UXO Technician")];
+ const rows=[make("protected","Program Manager",{description:"Requires UXO experience"}),make("one","Program Manager"),make("two","PROGRAM-MANAGER"),make("senior","Senior Program Manager"),make("approved","Program Manager",{is_approved:true}),make("community","Program Manager",{source_type:"community"}),make("body","Payroll Assistant")];
  globalThis.fetch=async(input,init)=>{const u=new URL(String(input)),table=u.pathname.split("/").pop(),method=init?.method??"GET",body=init?.body?JSON.parse(String(init.body)):{};
   if(u.pathname.includes('/auth/'))return Response.json({id:"admin",aud:"authenticated",role:"authenticated"});if(table==="profiles")return Response.json([{is_admin:admin}]);
   if(method!=="GET")writes.push(method+":"+table);
@@ -32,14 +32,14 @@ test("exclusions require admin and a fresh exact-title preview; approved/communi
   const settings=await(await GET(new NextRequest('https://example.test/api/admin/job-review-preferences',{headers:{Authorization:"Bearer test"}}))).json();assert.equal(settings.exclusions.length,1);assert.equal(settings.learnedPatterns,0);
   assert.equal((await POST(req({action:"remove_exclusion",id:rules[0].id}))).status,200);assert.equal(rules.length,0);assert(!writes.some(x=>x.includes("job_review_feedback")));
   // One bulk preview covers the full queue, deduplicates complete titles and binds all titles to the confirmation.
-  rows.push(...Array.from({length:501},(_,index)=>make(`unrelated-${index}`,"Unrelated listing")),make("bulk-one","UXO Technician"),make("bulk-two","CBRN Analyst"),make("bulk-approved","CBRN Analyst",{is_approved:true}),make("bulk-community","CBRN Analyst",{source_type:"community"}),make("bulk-senior","Senior CBRN Analyst"));
-  const phrases=["UXO Technician","uxo-technician","CBRN Analyst"];
-  for(const invalid of [[],[""],["UXO Technician",null],Array(101).fill("UXO Technician")])assert.equal((await POST(req({action:"preview_exclusion",phrases:invalid}))).status,400);
+  rows.push(...Array.from({length:501},(_,index)=>make(`unrelated-${index}`,"Unrelated listing")),make("bulk-one","Payroll Assistant"),make("bulk-two","CBRN Analyst"),make("bulk-approved","CBRN Analyst",{is_approved:true}),make("bulk-community","CBRN Analyst",{source_type:"community"}),make("bulk-senior","Senior CBRN Analyst"));
+  const phrases=["Payroll Assistant","payroll-assistant","CBRN Analyst"];
+  for(const invalid of [[],[""],["Payroll Assistant",null],Array(101).fill("Payroll Assistant")])assert.equal((await POST(req({action:"preview_exclusion",phrases:invalid}))).status,400);
   const bulk=await(await POST(req({action:"preview_exclusion",phrases}))).json();
-  assert.equal(bulk.count,3);assert.deepEqual(bulk.phrases,["cbrn analyst","uxo technician"]);
+  assert.equal(bulk.count,3);assert.deepEqual(bulk.phrases,["cbrn analyst","payroll assistant"]);
   const before=writes.length;
   assert.equal((await POST(req({action:"add_exclusion",phrases:[...phrases,"Senior CBRN Analyst"],previewToken:bulk.previewToken}))).status,409);assert.equal(writes.length,before);
-  rows.push(make("bulk-new","UXO Technician"));
+  rows.push(make("bulk-new","Payroll Assistant"));
   assert.equal((await POST(req({action:"add_exclusion",phrases,previewToken:bulk.previewToken}))).status,409);assert.equal(writes.length,before);
   const freshBulk=await(await POST(req({action:"preview_exclusion",phrases}))).json();assert.equal(freshBulk.count,4);
   failBulkRemoval=true;

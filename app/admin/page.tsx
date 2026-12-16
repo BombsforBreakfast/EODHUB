@@ -889,7 +889,11 @@ export default function AdminPage() {
   useEffect(()=>{const timer=window.setTimeout(()=>setJobsSearchDebounced({query:jobsSearch.trim()}),300);return()=>window.clearTimeout(timer);},[jobsSearch]);
   const [jobsPage, setJobsPage] = useState(1);
   const [jobsTotal, setJobsTotal] = useState(0);
-  const [jobsPriority, setJobsPriority] = useState<"high" | "possible" | "low" | "all" | "gold" | "filtered">("all");
+  const [imports, setImports] = useState<Array<{
+    source: string; status: string; started_at?: string; imported?: number;
+    refreshed?: number; skipped?: number; errors?: number; stage?: string;
+  }>>([]);
+  const [jobsPriority, setJobsPriority] = useState<"high" | "possible" | "low" | "all" | "gold" | "filtered">("high");
   const [jobsPriorityCounts, setJobsPriorityCounts] = useState({ high: 0, possible: 0, low: 0, all: 0, gold:0, filtered:0 });
   const [jobsLoading, setJobsLoading] = useState(false);
   const [reportSending, setReportSending] = useState(false);
@@ -1883,7 +1887,7 @@ export default function AdminPage() {
     setJobsError("");
     try {
     const { data: { session } } = await supabase.auth.getSession();
-    const res = await fetch(`/api/admin/jobs?pendingOnly=${pendingOnly}&priority=${jobsPriority}&q=${encodeURIComponent(jobsSearchDebounced.query)}&offset=${(page - 1) * jobsPageSize}&limit=${jobsPageSize}`, {
+    const res = await fetch(`/api/admin/jobs?health=1&pendingOnly=${pendingOnly}&priority=${jobsPriority}&q=${encodeURIComponent(jobsSearchDebounced.query)}&offset=${(page - 1) * jobsPageSize}&limit=${jobsPageSize}`, {
       headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
     });
     if (!res.ok) throw new Error("Could not load jobs. Please retry.");
@@ -1894,6 +1898,7 @@ export default function AdminPage() {
     if (page > lastPage) { void loadJobs(lastPage); return; }
     setJobsPage(page);
     setJobsTotal(total);
+    setImports(json.imports ?? []);
     setJobsPriorityCounts({...(json.priorityCounts ?? { high: 0, possible: 0, low: 0, all: total, gold:0 }), filtered:json.filteredCount ?? 0 });
     const refreshedJobs = (json.jobs ?? []) as Job[];
     const scope = JSON.stringify([page, pendingOnly, jobsPriority, jobsSearchDebounced.query]);
@@ -4935,17 +4940,33 @@ export default function AdminPage() {
 
             {jobsSubTab === "submissions" && (
               <>
+            <section aria-label="Import health" style={{ marginBottom: 16 }}>
+              <strong>Import health</strong>
+              <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,210px),1fr))", marginTop: 8 }}>
+                {imports.map(run => {
+                  const local = run.source === "linkedin";
+                  const warning = !["ok","running"].includes(run.status) && !(local && run.status === "no runs recorded");
+                  const names: Record<string, string> = { usajobs: "USAJobs", adzuna: "Adzuna", reliefweb: "ReliefWeb", linkedin: "LinkedIn (manual)" };
+                  return <div key={run.source} role={warning ? "alert" : undefined} style={{ padding: 10, borderRadius: 10, border: "1px solid " + (warning ? "#d97706" : t.border), fontSize: 13 }}>
+                    <strong>{names[run.source]} · {warning ? "⚠ " : ""}{run.status}</strong>
+                    {run.started_at && <div>{new Date(run.started_at).toLocaleString()}</div>}
+                    {run.imported != null && <div>{run.imported} new · {run.refreshed} refreshed · {run.skipped} skipped</div>}
+                    {!!run.errors && <div>{run.errors} errors · {run.stage}</div>}
+                  </div>;
+                })}
+              </div>
+            </section>
             <JobReviewPreferencesPanel key={jobRulesRevision} targets={excludeJobTypes} queueSize={jobsPriorityCounts.all} onClose={() => setExcludeJobTypes(null)} onChanged={async () => { await Promise.all([loadJobs(), loadPendingCounts()]); }} />
             <label style={{display:"block",color:t.text,fontSize:14,marginBottom:12}}>Search approval listings
               <div style={{display:"flex",gap:8,marginTop:6}}><input type="search" maxLength={200} value={jobsSearch} onChange={event=>{setJobsSearch(event.target.value);setSelectedJobs(new Set());jobsRequest.current++;setJobsLoading(true);}} placeholder="Title, employer, location or description…" style={{width:"100%",minWidth:0,padding:"10px 12px",borderRadius:8,border:"1px solid "+t.border,background:t.input,color:t.text}}/>{jobsSearch?<button type="button" style={actionBtn("#475569")} onClick={()=>{setJobsSearch("");setSelectedJobs(new Set());jobsRequest.current++;setJobsLoading(true);}}>Clear</button>:null}</div>
               <small style={{color:t.textMuted}}>Searches the entire queue as you type. All entered words must match; your priority and pending filters still apply.</small>
             </label>
             <div aria-label="Job priority filters" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-              {([['high', 'Strong matches'], ['possible', 'Possible matches'], ['low', 'Low confidence'], ['all', 'Review queue'], ['gold', 'Gold highlights'], ['filtered', 'Filtered out']] as const).map(([value, label]) => (
+              {([['high', 'Direct EOD'], ['possible', 'Transferable careers'], ['low', 'Low confidence'], ['all', 'Review queue'], ['gold', 'Gold highlights'], ['filtered', 'Filtered out']] as const).map(([value, label]) => (
                 <button key={value} aria-pressed={jobsPriority === value} disabled={jobsLoading || batchActing || !!actionLoading} style={{ ...actionBtn(jobsPriority === value ? "#4f46e5" : "#475569"), opacity: jobsLoading ? 0.65 : 1 }} onClick={() => {if(value==="gold")setPendingOnly(false);setJobsPriority(value);}}>{label} ({jobsPriorityCounts[value]})</button>
               ))}
             </div>
-            <p style={{ color: t.textMuted, fontSize: 13, marginTop: 0 }}>Highest positive scores first across every source. Every imported job requires manual approval. Titles containing paramedic, 74D, EMT, firefighter or police are excluded from new imports; saved exclusions match complete job titles. Gold highlights and priority rules remain available.</p>
+            <p style={{ color: t.textMuted, fontSize: 13, marginTop: 0 }}>Highest positive scores first across every source. Every imported job requires manual approval. Direct mission evidence keeps jobs in review even when a title exclusion matches. Check Transferable careers and Low confidence for broader results. Gold highlights and priority rules remain available.</p>
             <nav aria-label="Job review pages" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 16 }}>
               <span role="status" style={{ color: t.textMuted, fontSize: 14 }}>
                 {jobsLoading ? "Loading jobs…" : `${jobsTotal.toLocaleString()} matching ${pendingOnly ? "pending " : ""}jobs of ${(jobsPriorityCounts.all + jobsPriorityCounts.filtered).toLocaleString()} total · Page ${jobsPage} of ${Math.max(1, Math.ceil(jobsTotal / jobsPageSize))} · ${jobsPageSize} per page`}
@@ -5025,7 +5046,7 @@ export default function AdminPage() {
                         <JobGoldLabels job={job}/>
                         {jobsPriority === "filtered" && <p>AI flagged as unrelated · {job.job_intake_reviews?.reason}. You can still approve this listing.</p>}
                         {job.review_priority && <div style={{ marginTop: 6, color: t.textMuted, fontSize: 13 }}>
-                          <strong style={{ color: job.review_priority.band === "high" ? "#16a34a" : job.review_priority.band === "possible" ? "#d97706" : t.textMuted }}>{job.review_priority.score}/100 · {job.review_priority.band === "high" ? "Strong match" : job.review_priority.band === "possible" ? "Possible match" : "Low confidence"}</strong>
+                          <strong style={{ color: job.review_priority.band === "high" ? "#16a34a" : job.review_priority.band === "possible" ? "#d97706" : t.textMuted }}>{job.review_priority.score}/100 · {job.review_priority.band === "high" ? "Direct EOD" : job.review_priority.band === "possible" ? "Transferable career" : "Low confidence"}</strong>
                           <div>{job.review_priority.reasons.slice(0, 4).join(" · ")}</div>
                         </div>}
                         <div style={{ marginTop: 4, fontSize: 14, color: t.textMuted }}>{job.company_name || "Unknown company"}</div>

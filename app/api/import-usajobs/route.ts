@@ -1,3 +1,4 @@
+import { monitorImport } from "../../lib/server/jobImportHealth";
 import { NextRequest, NextResponse } from "next/server";
 import { autoApproveAfterImport } from "../../lib/server/autoApproveExplicitJobs";
 import { filterRememberedJobs } from "../../lib/server/jobImportMemory";
@@ -124,6 +125,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  return monitorImport("usajobs", runImport);
+}
+
+async function runImport() {
   if (!process.env.USAJOBS_API_KEY || !process.env.USAJOBS_EMAIL) {
     return NextResponse.json(
       { error: "USAJOBS_API_KEY and USAJOBS_EMAIL env vars are required" },
@@ -250,9 +255,9 @@ export async function GET(req: NextRequest) {
 
   let remembered;
   try {
-    remembered = await filterRememberedJobs(supabase, candidates, candidate => ({ ...candidate, companyName: candidate.orgName }));
+    remembered = await filterRememberedJobs(supabase, candidates, candidate => ({ ...candidate, companyName: candidate.orgName, description: candidate.fullDescription || candidate.summary }));
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
+    return NextResponse.json({ stage: "review memory", error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
   }
   candidates.splice(0, candidates.length, ...remembered.candidates);
   skipped += remembered.skipped;

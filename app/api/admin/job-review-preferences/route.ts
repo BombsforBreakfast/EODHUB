@@ -1,3 +1,4 @@
+import { jobFit } from "../../../lib/jobFit";
 import { createHash } from "node:crypto";
 import { normalizeJobPhrase } from "@/app/lib/jobReviewPreferences";
 import { removeJobWithImportMemory } from "@/app/lib/server/removeJobWithImportMemory";
@@ -62,9 +63,9 @@ export async function POST(req: NextRequest) {
       const titles = new Set(phrases);
       const matches:Array<{id:string;title:string}>=[];
       for(let start=0;;start+=500){
-        const page=await client.from("jobs").select("id,title").neq("is_rejected",true).neq("is_approved",true).in("source_type",["adzuna","usajobs","linkedin","reliefweb"]).order("id").range(start,start+499);
+        const page=await client.from("jobs").select("id,title,description").neq("is_rejected",true).neq("is_approved",true).in("source_type",["adzuna","usajobs","linkedin","reliefweb"]).order("id").range(start,start+499);
         if(page.error)throw page.error;
-        matches.push(...(page.data??[]).filter(row=>titles.has(normalizeJobPhrase(row.title??""))));
+        matches.push(...(page.data??[]).filter(row=>titles.has(normalizeJobPhrase(row.title??"")) && jobFit(row.title ?? "", row.description ?? "") !== "high").map(({ id, title }) => ({ id, title })));
         if((page.data?.length??0)<500)break;
       }
       const previewToken=createHash("sha256").update(JSON.stringify([bulk ? phrases : phrases[0],matches.map(row=>[row.id,row.title])])).digest("hex");

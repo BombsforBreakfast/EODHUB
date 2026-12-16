@@ -1,3 +1,4 @@
+import { monitorImport } from "../../lib/server/jobImportHealth";
 import { adzunaFilterSource } from "../../lib/adzuna/api";
 import { NextRequest, NextResponse } from "next/server";
 import { autoApproveAfterImport } from "../../lib/server/autoApproveExplicitJobs";
@@ -38,6 +39,7 @@ export const maxDuration = 800;
 
 type AdzunaCandidate = {
   filterSource: ReturnType<typeof adzunaFilterSource>;
+  posted: string;
   adId: string;
   title: string;
   companyName: string;
@@ -61,6 +63,7 @@ function toCandidate(
   if (!/^\d+$/.test(adId)) return null;
 
   return {
+    posted: job.created,
     adId,
     filterSource: adzunaFilterSource(job, adzunaCountry),
     title: job.title,
@@ -83,6 +86,16 @@ function considerJob(
   seenAdzunaIds: Set<string>,
   candidates: AdzunaCandidate[]
 ): "added" | "duplicate" | "skipped" {
+  if (!job || typeof job.title !== "string" || !job.title.trim()) return "skipped";
+  // Some indexed employers have no display_name. Keep the source URL as
+  // identity and never merge unrelated anonymous employers by a placeholder.
+  job = {
+    ...job,
+    company: { display_name: typeof job.company?.display_name === "string" ? job.company.display_name : "" },
+    location: { ...job.location, display_name: typeof job.location?.display_name === "string" ? job.location.display_name : "" },
+    description: typeof job.description === "string" ? job.description : "",
+    redirect_url: typeof job.redirect_url === "string" ? job.redirect_url : "",
+  };
   const adId = parseAdzunaAdIdFromUrl(job.redirect_url) ?? String(job.id);
   if (!/^\d+$/.test(adId)) return "skipped";
 
@@ -121,6 +134,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  return monitorImport("adzuna", runImport);
+}
+
+async function runImport() {
   if (!process.env.ADZUNA_APP_ID || !process.env.ADZUNA_APP_KEY) {
     return NextResponse.json(
       { error: "ADZUNA_APP_ID and ADZUNA_APP_KEY env vars are required" },
@@ -257,7 +274,7 @@ export async function GET(req: NextRequest) {
   try {
     remembered = await filterRememberedJobs(supabase, candidates, candidate => candidate);
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
+    return NextResponse.json({ stage: "review memory", error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
   }
   candidates.splice(0, candidates.length, ...remembered.candidates);
   skipped += remembered.skipped;
@@ -274,8 +291,7 @@ export async function GET(req: NextRequest) {
       .eq("source_type", "adzuna")
       .in("adzuna_ad_id", idChunk);
     if (lookupErr) {
-      errors.push(`[lookup adzuna batch] ${lookupErr.message}`);
-      continue;
+      return NextResponse.json({ stage: "duplicate lookup", error: "Adzuna lookup failed" }, { status: 503 });
     }
     for (const row of data ?? []) {
       if (row.adzuna_ad_id) {
@@ -304,7 +320,7 @@ export async function GET(req: NextRequest) {
 
     const rowPayload = {
       title: candidate.title,
-      company_name: candidate.companyName,
+      company_name: candidate.companyName.trim() || "Employer not disclosed",
       location: candidate.location,
       apply_url: candidate.applyUrl,
       adzuna_ad_id: candidate.adId,
@@ -316,6 +332,7 @@ export async function GET(req: NextRequest) {
       category: detectAdzunaCategory(candidate.title, candidate.description, candidate.intakeChannel),
       relevance_score: candidate.relevanceScore,
       import_metadata: {
+        posted_at: candidate.posted,
         intake_channel: candidate.intakeChannel,
         adzuna_country: candidate.adzunaCountry,
         filter_source: candidate.filterSource,

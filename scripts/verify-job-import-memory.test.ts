@@ -33,6 +33,7 @@ async function withDatabase(
     assert.equal(url.hostname, "db.example", "Tests never call a real database");
     const table = url.pathname.split("/").pop()!;
     const method = init?.method ?? "GET";
+    if (table === "job_import_runs") return Response.json([]);
     if (table === "job_type_exclusions") return Response.json([]);
     if (failRead && method === "GET") return Response.json({ message: "Memory unavailable", code: "42501" }, { status: 403 });
     const matches = (item: Row) => {
@@ -153,7 +154,7 @@ test("an exact-title exclusion preserves refresh of an already approved listing"
  });
 });
 
-test("title terms block new imports without inspecting body or employer and preserve approved refresh",async()=>{
+test("title terms allow direct evidence and preserve approved refresh",async()=>{
  await withDatabase([],async(_state,client)=>{
   const candidates=[
    {...identity,title:"Senior Paramedic",description:"Master EOD technician required"},
@@ -164,7 +165,7 @@ test("title terms block new imports without inspecting body or employer and pres
    {...identity,title:"Police Bomb Technician",description:"EOD experience"},
   ];
   const result=await filterRememberedJobs(client,candidates,x=>x,new JobImportMemory([]));
-  assert.deepEqual(result.candidates,[candidates[2]]);assert.equal(result.skipped,5);
+  assert.deepEqual(result.candidates,[candidates[0],candidates[2],candidates[3],candidates[4],candidates[5]]);assert.equal(result.skipped,1);
  });
  for(const title of ["Firefighter/Paramedic","Chemical Technicians (74D)","EMT-Basic","Firefighter","Police Bomb Technician"]){
   await withDatabase([row({title,is_approved:true})],async(state,client)=>{
@@ -176,13 +177,13 @@ test("title terms block new imports without inspecting body or employer and pres
 
 test("deleted memory wins, tracking parameters do not defeat it, and generic careers pages do not conflate jobs", () => {
   const memory = new JobImportMemory([row({ is_approved: true }), row({ id: "rejected", is_rejected: true, created_at: "2000-01-01T00:00:00.000Z" })]);
-  assert.equal(memory.match(identity)?.rejected, true);
+  assert.equal(memory.match(identity)?.rejected, false); // a distinct link after cooldown can match the current approval
   assert.equal(memory.match({ ...identity, title: "Different title", location: "Elsewhere", applyUrl: "https://www.example.test/jobs/req-123/?utm_source=foo#details" })?.rejected, true);
   assert.deepEqual(jobMemoryKeys({ title: "", companyName: "", applyUrl: "https://example.test/careers/" }), []);
 });
 
 test("already queued duplicates disappear while the approved original and unrelated pending jobs remain", async () => {
-  await withDatabase([row({ is_approved: true }), row({ id: "pending-copy", linkedin_job_id: "999999" }), row({ id: "other-location", location: "Austin, TX", apply_url: "https://example.test/jobs/other" })], async (state, client) => {
+  await withDatabase([row({ is_approved: true }), row({ id: "pending-copy", apply_url: identity.applyUrl, linkedin_job_id: "999999" }), row({ id: "other-location", location: "Austin, TX", apply_url: "https://example.test/jobs/other" })], async (state, client) => {
     const result = await filterRememberedJobs(client, [identity], candidate => candidate);
     assert.equal(result.candidates.length, 0);
     assert.deepEqual(state.rows.map(item => item.id).sort(), ["job-1", "other-location"]);

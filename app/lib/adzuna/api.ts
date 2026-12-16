@@ -73,18 +73,19 @@ export async function fetchAdzunaJobs(
   if (params.maxDaysOld != null) searchParams.set("max_days_old", String(params.maxDaysOld));
   if (params.whatExclude) searchParams.set("what_exclude", params.whatExclude);
 
-  const res = await fetch(
-    `https://api.adzuna.com/v1/api/jobs/${country}/search/${params.page}?${searchParams.toString()}`
-  );
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    return { jobs: [], error: `${res.status}: ${text.slice(0, 500)}` };
+  try {
+    const res = await fetch(
+      `https://api.adzuna.com/v1/api/jobs/${country}/search/${params.page}?${searchParams.toString()}`,
+      { signal: AbortSignal.timeout(15000) }
+    );
+    if (!res.ok) return { jobs: [], error: "Adzuna HTTP " + res.status };
+    const data = await res.json();
+    if (!Array.isArray(data?.results)) return { jobs: [], error: "Invalid Adzuna results" };
+    return { jobs: data.results as AdzunaApiJob[], count: typeof data.count === "number" ? data.count : undefined };
+  } catch {
+    // Never log a provider URL containing credentials. Continue other channels.
+    return { jobs: [], error: "Adzuna request or response failed" };
   }
-
-  const data = await res.json();
-  return { jobs: (data?.results as AdzunaApiJob[]) ?? [],
-    count: typeof data?.count === "number" ? data.count : undefined };
 }
 
 export async function fetchAdzunaKeywordPage(

@@ -1,3 +1,4 @@
+import { latestImports } from "../../../lib/server/jobImportHealth";
 import { matchesJobReviewSearch } from "../../../lib/jobReviewSearch";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
@@ -69,7 +70,7 @@ export async function GET(req: NextRequest) {
       const preferences = await loadJobReviewPreferences(adminClient);
       const matching = rows.filter(row=>matchesJobReviewSearch(row,search));
       const hidden = new Set(matching.filter(row => screening && !row.is_approved &&
-        row.job_intake_reviews?.verdict === "unrelated" && scoreJobReview(row, preferences).score < 90));
+        row.job_intake_reviews?.verdict === "unrelated" && scoreJobReview(row, preferences).band !== "high"));
       const filtered = priority === "filtered";
       const page = jobReviewPage(matching.filter(row=>!hidden.has(row)), filtered ? "all" : priority as JobReviewFilter, offset, limit, preferences);
       if (filtered) {
@@ -77,7 +78,8 @@ export async function GET(req: NextRequest) {
         page.jobs = subset.jobs;
         page.totalCount = subset.totalCount;
       }
-      return NextResponse.json({...page, filteredCount:hidden.size});
+      const imports = req.nextUrl.searchParams.get("health") === "1" ? await latestImports(adminClient) : undefined;
+      return NextResponse.json({...page, filteredCount:hidden.size, imports});
     } catch (error) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "Preferences unavailable" }, { status: 503 });
     }

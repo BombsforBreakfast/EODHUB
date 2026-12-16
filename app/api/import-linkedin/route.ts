@@ -1,3 +1,4 @@
+import { monitorImport } from "../../lib/server/jobImportHealth";
 import { NextRequest, NextResponse } from "next/server";
 import { autoApproveAfterImport } from "../../lib/server/autoApproveExplicitJobs";
 import { filterRememberedJobs } from "../../lib/server/jobImportMemory";
@@ -126,6 +127,10 @@ export async function POST(req: NextRequest) {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
+  return monitorImport("linkedin", () => runImport(supabase, rawJobs));
+}
+
+async function runImport(supabase: import("@supabase/supabase-js").SupabaseClient, rawJobs: LinkedInImportPayload[]) {
   const cutoff = jobListingCutoffIso();
   const { count: purged } = await supabase
     .from("jobs")
@@ -156,7 +161,7 @@ export async function POST(req: NextRequest) {
   try {
     remembered = await filterRememberedJobs(supabase, candidates, candidate => candidate);
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
+    return NextResponse.json({ stage: "review memory", error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
   }
   candidates.splice(0, candidates.length, ...remembered.candidates);
   skipped += remembered.skipped;

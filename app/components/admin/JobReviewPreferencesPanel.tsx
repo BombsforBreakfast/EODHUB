@@ -49,7 +49,7 @@ export default function JobReviewPreferencesPanel({ targets, queueSize, onClose,
   return <div style={{ marginBottom: 16, color: t.text, fontSize: 13 }}>
     <details>
       <summary style={{ cursor: "pointer" }}>Exact-title exclusions · {rules.length} rules · {priorities.length} priority rules</summary>
-      <p>Title-term import exclusions: <strong>{JOB_TITLE_TERM_EXCLUSIONS.join(" · ")}</strong>. These match whole terms anywhere in a title, ignoring case, including “paramedics”, “EMTs” and “firefighters”. Mentions only in descriptions or employer names do not block a job. Already approved listings stay live.</p>
+      <p>Title-term import exclusions: <strong>{JOB_TITLE_TERM_EXCLUSIONS.join(" · ")}</strong>. These match whole terms anywhere in a title, ignoring case, including “paramedics”, “EMTs” and “firefighters”. Explicit EOD or related mission evidence in the title or duties keeps a listing in manual review. Already approved listings stay live.</p>
       <p>All imports require manual approval. Explicit exclusions block only the complete title you enter; scoring stays positive and Not relevant does not teach a broader pattern.</p>
       <p>All saved exclusions match complete titles. “Program Manager” excludes only that title; “Senior Program Manager” remains available. Capitalization, punctuation and spacing are ignored.</p>
       {rules.map(rule => <div key={rule.id} style={{ marginBottom: 5 }}><strong>{rule.phrase}</strong> <button style={button} disabled={busy} onClick={() => void act({ action: "remove_exclusion", id: rule.id })}>Remove rule</button></div>)}
@@ -62,9 +62,9 @@ export default function JobReviewPreferencesPanel({ targets, queueSize, onClose,
     {!!targets?.length && <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 1200, display: "grid", placeItems: "center", padding: 20 }}>
       <section role="dialog" aria-modal="true" aria-labelledby="exclude-job-type-title" style={{ background: t.input, color: t.text, borderRadius: 14, padding: 24, width: "min(560px, 100%)", maxHeight: "85vh", overflowY: "auto" }}>
         <h3 id="exclude-job-type-title">{bulk ? "Exclude selected exact titles" : "Exclude this exact title"}</h3>
-        <p>Only the complete titles below will be blocked in future imports from every source, and pending imported matches will be removed. Approved listings stay live.</p>
+        <p>These complete titles will be blocked across sources. Pending matches will be removed unless they show direct mission evidence. Approved listings stay live.</p>
         {bulk ? <div><strong>{selectedTitles.length} unique title{selectedTitles.length === 1 ? "" : "s"} from {targets.length} selected jobs</strong><ul>{selectedTitles.map((title, index) => <li key={index}>{title || "(Missing title)"}</li>)}</ul><p>Duplicate titles are combined into one exclusion rule.</p></div> : <label>Complete job title<input autoFocus disabled={busy} value={phrase} onChange={e => { setPhrase(e.target.value); setPreview(null); }} style={{ width: "100%", padding: 9, marginTop: 8, border: `1px solid ${t.border}`, borderRadius: 8, color: t.text, background: t.input }} /></label>}
-        <p>Adding, removing or reordering words makes a different title. Capitalization, punctuation and spacing are ignored. Descriptions and employer names are not matched. This applies to the complete title across the pending queue, regardless of your current search.</p>
+        <p>Adding, removing or reordering words makes a different title. Capitalization, punctuation and spacing are ignored. Descriptions are checked for direct mission evidence. This applies to the complete title across the pending queue, regardless of your current search.</p>
         {preview && <div><strong>{preview.count} pending listings exactly match {bulk ? `${preview.phrases.length} selected title${preview.phrases.length === 1 ? "" : "s"}` : `“${preview.phrase}”`}</strong><ul>{preview.examples.map(job => <li key={job.id}>{job.title}</li>)}</ul></div>}
         {message && <p role="status">{message}</p>}
         {error && <p role="alert" style={{ color: "#dc2626" }}>{error}</p>}
