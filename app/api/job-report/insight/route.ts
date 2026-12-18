@@ -46,7 +46,7 @@ experience_considerations:"Use these examples only for duties you performed. Dis
     .in("kind",["report","initial"]).in("status",["accepted","delivered"]).maybeSingle();
   if(!data?.subscriber_id)return unavailable();
   const {data:subscriber}=await db.from("job_report_subscribers")
-    .select("status,paid_until,unsubscribed_at,suppressed_at,risk_hold")
+    .select("status,paid_until,cancel_at_period_end,unsubscribed_at,suppressed_at,risk_hold")
     .eq("id",data.subscriber_id).maybeSingle();
   if(!subscriber||!reportEligible(subscriber))return unavailable();
   const listing=(data.payload?.jobs as ReportJob[]|undefined)?.find(item=>item.id===job);

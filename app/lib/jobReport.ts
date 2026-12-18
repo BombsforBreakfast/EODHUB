@@ -31,10 +31,11 @@ export type ReportSubscriber = {
   id: string; email: string; livemode: boolean; stripe_customer_id: string | null; stripe_subscription_id: string | null;
   subscription_created: number; status: string; paid_until: string | null; unsubscribed_at: string | null;
   suppressed_at: string | null; risk_hold: boolean; cancel_at_period_end: boolean; initial_prepared: boolean;
+  referral_code?: string;
   checkout_key: string; checkout_session_id: string | null;
 };
-export function reportEligible(s: Pick<ReportSubscriber,"status"|"paid_until"|"unsubscribed_at"|"suppressed_at"|"risk_hold">, now=Date.now()) {
-  return ["active","past_due"].includes(s.status) && Date.parse(s.paid_until??"")>now && !s.unsubscribed_at && !s.suppressed_at && !s.risk_hold;
+export function reportEligible(s: Pick<ReportSubscriber,"status"|"paid_until"|"unsubscribed_at"|"suppressed_at"|"risk_hold"> & {cancel_at_period_end?:boolean}, now=Date.now()) {
+  return ["active","past_due","trialing"].includes(s.status) && Date.parse(s.paid_until??"")>now && !s.cancel_at_period_end && !s.unsubscribed_at && !s.suppressed_at && !s.risk_hold;
 }
 export function reportApplicationUrl(value: string) {
   try { const u=new URL(value); return ["https:","http:"].includes(u.protocol) && !u.username && !u.password ? u.toString() : null; } catch { return null; }
@@ -45,7 +46,7 @@ export function reportSalary(job: ReportJob) {
   const numbers=[job.payMin,job.payMax].filter((n):n is number=>typeof n==="number" && Number.isFinite(n) && n>0);
   return numbers.length ? [...new Set(numbers)].map(n=>new Intl.NumberFormat("en-US",{maximumFractionDigits:0}).format(n)).join(" – ") : null;
 }
-export function reportEmail(jobs: ReportJob[], date: string, manageUrl: string, unsubscribeUrl: string, linkFor?: (id:string)=>string) {
+export function reportEmail(jobs: ReportJob[], date: string, manageUrl: string, unsubscribeUrl: string, linkFor?: (id:string)=>string, referral?: {code:string;url:string}) {
   const e=reportEscape;
   const compact = jobs.some(job => job.insight && guidance.safeParse(job.insight).success);
   // Mail clients stripping details or styles receive a compact private link.
@@ -71,8 +72,8 @@ export function reportEmail(jobs: ReportJob[], date: string, manageUrl: string, 
   }).join("");
   return {
     subject:`The Job Report · ${date} · ${jobs.length} new opportunit${jobs.length===1?"y":"ies"}`,
-    html:`${styles}<div style="background:#f5f8f6;padding:${compact ? "14px 6px" : "24px 12px"};font-family:Arial,sans-serif;color:#18241d"><main style="max-width:620px;margin:auto"><p style="letter-spacing:2px;font-weight:bold;color:#153d29">EOD-HUB</p><h1 style="font-size:30px${compact ? ";margin:6px 0" : ""}">The Job Report</h1><p>Newly approved EOD opportunities · ${e(date)}</p>${cards}<footer style="font-size:12px;line-height:1.6;color:#53645b"><p>You subscribed to The Job Report. Expect 4–6 reports most weeks, depending on job availability and review activity. No filler emails.</p><p><a href="${e(manageUrl)}">Manage or cancel subscription</a> · <a href="${e(unsubscribeUrl)}">Unsubscribe &amp; cancel future renewals</a></p><p>EOD-HUB LLC<br>Contact: hello@eod-hub.com</p></footer></main></div>`,
-    text:`The Job Report by EOD-HUB\n${date}\n\n${jobs.map(j=>`${j.title}\n${[j.company,j.location].filter(Boolean).join(" · ")}${reportSalary(j)?`\nSalary: ${reportSalary(j)}`:""}\n${reportExcerpt(j.description)}\n${j.applyUrl}${j.source==="adzuna"?"\nSource: Adzuna — https://www.adzuna.com":""}${disclosure(j,false)}`).join("\n\n")}\n\nManage or cancel: ${manageUrl}\nUnsubscribe and cancel future renewals: ${unsubscribeUrl}\nEOD-HUB LLC\nContact: hello@eod-hub.com`,
+    html:`${styles}<div style="background:#f5f8f6;padding:${compact ? "14px 6px" : "24px 12px"};font-family:Arial,sans-serif;color:#18241d"><main style="max-width:620px;margin:auto"><p style="letter-spacing:2px;font-weight:bold;color:#153d29">EOD-HUB</p><h1 style="font-size:30px${compact ? ";margin:6px 0" : ""}">The Job Report</h1>${referral?`<div style="background:#edf5ff;border:1px solid #c7ddf7;border-radius:8px;padding:10px 12px;color:#183c61;font-size:14px;line-height:1.45"><strong>Give 7 days free. Earn a free month.</strong><br/>Share code <strong>${e(referral.code)}</strong> or <a href="mailto:?subject=Try%20The%20Job%20Report&amp;body=${encodeURIComponent("Get 7 days free, then $1.99/month until canceled. I earn a free month if you stay through your first paid month. "+referral.url)}">email a friend</a>. <a href="${e(referral.url)}">Your referral link</a> Earn a $1.99 credit for each friend who pays $1.99 and stays subscribed through their first paid month.</div>`:""}<p>Newly approved EOD opportunities · ${e(date)}</p>${cards}<footer style="font-size:12px;line-height:1.6;color:#53645b"><p>You subscribed to The Job Report. Expect 4–6 reports most weeks, depending on job availability and review activity. No filler emails.</p><p><a href="${e(manageUrl)}">Manage or cancel subscription</a> · <a href="${e(unsubscribeUrl)}">Unsubscribe &amp; cancel future renewals</a></p><p>EOD-HUB LLC<br>Contact: hello@eod-hub.com</p></footer></main></div>`,
+    text:`The Job Report by EOD-HUB\n${date}\n\n${referral?`Earn a $1.99 credit for each friend who pays $1.99 and stays subscribed through their first paid month. Share code ${referral.code} or this link: ${referral.url}\n\n`:""}${jobs.map(j=>`${j.title}\n${[j.company,j.location].filter(Boolean).join(" · ")}${reportSalary(j)?`\nSalary: ${reportSalary(j)}`:""}\n${reportExcerpt(j.description)}\n${j.applyUrl}${j.source==="adzuna"?"\nSource: Adzuna — https://www.adzuna.com":""}${disclosure(j,false)}`).join("\n\n")}\n\nManage or cancel: ${manageUrl}\nUnsubscribe and cancel future renewals: ${unsubscribeUrl}\nEOD-HUB LLC\nContact: hello@eod-hub.com`,
   };
 }
 /** Latest 8 a.m. Eastern cutoff, including DST. Repeated sweeps catch delayed runs. */

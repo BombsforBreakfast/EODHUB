@@ -1,4 +1,5 @@
 import "server-only";
+import { recordReferral } from "./jobReportReferrals";
 import type Stripe from "stripe";
 import { JOB_REPORT_PURPOSE, JOB_REPORT_PRICE_CENTS, JOB_REPORT_PATH, type ReportSubscriber } from "../jobReport";
 import { checkReportDb, reportHash, reportOrigin, reportSubscriber, stripeId, type ReportContext } from "./jobReport";
@@ -14,9 +15,14 @@ export async function syncReportSubscription(ctx:ReportContext,id:string) {
   const customer=await ctx.stripe.customers.retrieve(customerId);if(customer.deleted||customer.metadata.purpose!==JOB_REPORT_PURPOSE||customer.metadata.job_report_subscriber_id!==s.id)throw Error("Not a standalone Job Report customer");
   const invoice=typeof sub.latest_invoice==="object"?sub.latest_invoice:null;
   const paid=invoice?.status==="paid"&&invoice.amount_paid>=JOB_REPORT_PRICE_CENTS&&invoice.currency==="usd";
-  const r=await ctx.db.rpc("job_report_sync",{p_id:s.id,p_customer:customerId,p_subscription:sub.id,p_created:sub.created,p_status:sub.status,p_paid_until:paid?new Date(item.current_period_end*1000).toISOString():null,p_cancel:sub.cancel_at_period_end,p_email:customer.email??s.email});checkReportDb(r.error);
+  const trial=sub.status==="trialing" && sub.trial_end && sub.trial_end*1000>Date.now()?sub.trial_end:null;
+  const credited=invoice?.status==="paid"&&invoice.currency==="usd"&&invoice.subtotal===JOB_REPORT_PRICE_CENTS&&
+    invoice.starting_balance<=-JOB_REPORT_PRICE_CENTS&&invoice.amount_due===0&&sub.status==="active";
+  const cutoff=trial??(paid||credited?item.current_period_end:null);
+  const r=await ctx.db.rpc("job_report_sync",{p_id:s.id,p_customer:customerId,p_subscription:sub.id,p_created:sub.created,p_status:sub.status,p_paid_until:cutoff?new Date(cutoff*1000).toISOString():null,p_cancel:sub.cancel_at_period_end||!!sub.cancel_at,p_email:customer.email??s.email});checkReportDb(r.error);
   const saved=r.data as ReportSubscriber;
-  if(paid&&saved.stripe_subscription_id===sub.id) {const initial=await ctx.db.rpc("job_report_initial",{p_id:s.id});checkReportDb(initial.error);}
+  if(paid&&invoice&&sub.metadata.report_referral)await recordReferral(ctx,saved,sub,invoice);
+  if(cutoff&&saved.stripe_subscription_id===sub.id) {const initial=await ctx.db.rpc("job_report_initial",{p_id:s.id});checkReportDb(initial.error);}
   return saved;
 }
 export async function reportPortal(ctx:ReportContext,rawToken:string) {
@@ -35,8 +41,14 @@ export async function cancelReport(ctx:ReportContext,id:string) {
   try { if(s.stripe_subscription_id) {
     const sub=await ctx.stripe.subscriptions.retrieve(s.stripe_subscription_id);
     if(sub.metadata.purpose!==JOB_REPORT_PURPOSE||sub.metadata.job_report_subscriber_id!==s.id||stripeId(sub.customer)!==s.stripe_customer_id)throw Error("Subscription mismatch");
-    if(!["canceled","incomplete_expired"].includes(sub.status))await ctx.stripe.subscriptions.update(sub.id,{cancel_at_period_end:true});
-    await syncReportSubscription(ctx,sub.id);
+    if(sub.livemode!==ctx.live)throw Error("Report mode mismatch");
+    if(sub.status==="trialing") {
+      await ctx.stripe.subscriptions.cancel(sub.id,{invoice_now:false,prorate:false});
+    } else if(!["canceled","incomplete_expired"].includes(sub.status)) {
+      await ctx.stripe.subscriptions.update(sub.id,{cancel_at_period_end:true});
+    }
+    const saved=await syncReportSubscription(ctx,sub.id);
+    if(!saved || (!saved.cancel_at_period_end && !["canceled","incomplete_expired"].includes(saved.status)))return {pending:true};
   } } catch { return {pending:true}; }
   return {pending:false};
 }
@@ -52,7 +64,14 @@ export async function handleReportEvent(ctx:ReportContext,event:Stripe.Event) {
   if(event.type.startsWith("customer.subscription.")) {await syncReportSubscription(ctx,(object as Stripe.Subscription).id);return;}
   if(event.type.startsWith("invoice.")) {
     const invoice=object as Stripe.Invoice;const id=stripeId(invoice.parent?.subscription_details?.subscription);
-    if(id)await syncReportSubscription(ctx,id);return;
+    if(id){
+      const saved=await syncReportSubscription(ctx,id);
+      if(saved && invoice.status==="paid" && invoice.amount_paid===JOB_REPORT_PRICE_CENTS){
+        const sub=await ctx.stripe.subscriptions.retrieve(id);
+        if(sub.metadata.report_referral)await recordReferral(ctx,saved,sub,invoice);
+      }
+    }
+    return;
   }
   if(event.type==="customer.updated") {
     const customer=object as Stripe.Customer;if(customer.metadata.purpose!==JOB_REPORT_PURPOSE)return;

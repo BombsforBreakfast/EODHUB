@@ -5,6 +5,7 @@ import type {SupabaseClient} from '@supabase/supabase-js';
 import {cancelReport,syncReportSubscription} from '../app/lib/server/jobReportBilling';
 import {drainReportDeliveries,renderReportDelivery,type ReportDelivery} from '../app/lib/server/jobReportDelivery';
 import {readReportToken,reportToken,reportTestAllowed,startReportCheckout,type ReportContext} from '../app/lib/server/jobReport';
+import {issueReward,firstPaidPeriod} from '../app/lib/server/jobReportReferrals';
 import {JOB_REPORT_PURPOSE} from '../app/lib/jobReport';
 
 process.env.JOB_REPORT_MODE='test';process.env.JOB_REPORT_TOKEN_SECRET='local-fixture-secret-at-least-32-characters';
@@ -34,9 +35,110 @@ test('cancellation persists email stop and changes only dedicated newsletter sub
  const other=harness();other.subscription.customer='cus_membership';const result=await cancelReport(other.ctx,other.subscriber.id);assert.equal(result.pending,true);assert.ok(other.subscriber.unsubscribed_at);assert.equal(other.calls.cancel.length,0);
 });
 test('checkout fixes amount, ownership, recurrence and stable retry parameters',async()=>{
- const h=harness();await startReportCheckout(h.ctx,h.subscriber.email);const first=h.calls.checkout[0];assert.equal(first.args.mode,'subscription');assert.deepEqual(first.args.line_items,[{price:'price_report',quantity:1}]);assert.equal(first.args.subscription_data.metadata.purpose,JOB_REPORT_PURPOSE);assert.equal(first.args.subscription_data.trial_period_days,undefined);assert.equal(first.args.payment_method_types,undefined);
+ const h=harness();await startReportCheckout(h.ctx,h.subscriber.email);const first=h.calls.checkout[0];assert.equal(first.args.mode,'subscription');assert.deepEqual(first.args.line_items,[{price:'price_report',quantity:1}]);assert.equal(first.args.subscription_data.metadata.purpose,JOB_REPORT_PURPOSE);assert.equal(first.args.subscription_data.trial_period_days,undefined);assert.deepEqual(first.args.payment_method_types,["card"]);
  h.subscriber.checkout_session_id=null;await startReportCheckout(h.ctx,h.subscriber.email);assert.deepEqual(h.calls.checkout[1],first);
  h.price.unit_amount=1990;await assert.rejects(()=>startReportCheckout(h.ctx,h.subscriber.email));assert.equal(h.calls.checkout.length,2);
+});
+test("trial cancellation stops emails before Stripe, cancels without a final invoice, and suppresses queued reports",async()=>{
+ const h=harness();
+ Object.assign(h.subscriber,{status:"trialing"});
+ Object.assign(h.subscription,{status:"trialing",trial_end:Math.floor(Date.now()/1000)+1000});
+ Object.assign(h.ctx.stripe.subscriptions,{async cancel(id:string,params:unknown){
+   assert.ok(h.subscriber.unsubscribed_at);assert.equal(id,"sub_report");
+   assert.deepEqual(params,{invoice_now:false,prorate:false});
+   h.subscription.status="canceled";h.subscriber.status="canceled";return h.subscription;
+ }});
+ assert.equal((await cancelReport(h.ctx,h.subscriber.id)).pending,false);
+ assert.equal(h.subscription.status,"canceled");
+ const result=await drainReportDeliveries(h.ctx,{subscriberId:h.subscriber.id,send:async()=>{throw Error("unexpected delivery");}});
+ assert.equal(result.sent,0);assert.equal(h.delivery.status,"suppressed");
+});
+test("portal cancellation and failed Stripe calls both stop queued reports",async()=>{
+ for(const portal of [true,false]){
+  const h=harness();Object.assign(h.subscriber,{status:"trialing",cancel_at_period_end:portal});
+  if(!portal){
+    Object.assign(h.subscription,{status:"trialing"});
+    Object.assign(h.ctx.stripe.subscriptions,{cancel:async()=>{throw Error("outage");}});
+    assert.equal((await cancelReport(h.ctx,h.subscriber.id)).pending,true);
+  }
+  await drainReportDeliveries(h.ctx,{subscriberId:h.subscriber.id,send:async()=>({id:"should-not-send"})});
+  assert.equal(h.delivery.status,"suppressed");
+ }
+});
+test("a new trial can share immediately even without jobs and the same code appears in the first report",async()=>{
+ for(const kind of ["welcome","initial","report"]){
+  const h=harness(),code="09BA32D42EFE7890";
+  Object.assign(h.subscriber,{status:"trialing",referral_code:code});
+  h.delivery.kind=kind;
+  const result=await drainReportDeliveries(h.ctx,{subscriberId:h.subscriber.id,send:async(_,mail)=>{
+    if(kind==="welcome")assert.ok(mail.text.includes("unsubscribe?token="));assert.ok(mail.text.includes("?ref="+code));assert.ok(mail.html.includes(code));return {id:"sent"};
+  }});
+  assert.equal(result.sent,1);
+ }
+});
+test("a trial subscriber can refer a new signup without a previous payment",async()=>{
+ const h=harness();Object.assign(h.subscriber,{subscription_created:0,stripe_subscription_id:null,status:"pending"});
+ const lookup=h.ctx.db.from.bind(h.ctx.db);
+ const friend={id:"other",status:"trialing",subscribed_at:new Date().toISOString(),stripe_customer_id:"cus_other",risk_hold:false};
+ const db={...h.ctx.db,from(table:string){
+  const q=lookup(table);return new Proxy(q,{get(t,k){if(k==="select")return ()=>({eq(){return this;},maybeSingle:async()=>({data:friend,error:null})});return Reflect.get(t,k);}});
+ }} as unknown as SupabaseClient;
+ await startReportCheckout({...h.ctx,db},h.subscriber.email,"aabbccdd11223344");
+ const data=h.calls.checkout[0].args.subscription_data;
+ assert.equal(data.trial_period_days,7);assert.equal(data.metadata.report_referral,"AABBCCDD11223344");
+});
+test("one settled first month earns one credit, including recovery after an interrupted write",async()=>{
+ const due=Math.floor(Date.now()/1000)-5,trialEnd=due-30*86400;
+ const row={referred:'friend',referrer:'ref',subscription:'sub_friend',invoice:'in_first',due_at:new Date(due*1000).toISOString(),state:'waiting' as const};
+ const invoice={id:row.invoice,status:"paid",billing_reason:"subscription_cycle",currency:"usd",customer:"cus_friend",
+  parent:{subscription_details:{subscription:row.subscription}},amount_paid:199,subtotal:199,amount_remaining:0,
+  lines:{data:[{period:{start:trialEnd,end:due},amount:199,pricing:{type:"price_details",price_details:{price:"price_report"}}}]}} as unknown as Stripe.Invoice;
+ assert.equal(firstPaidPeriod(invoice,trialEnd),row.due_at);
+ assert.equal(firstPaidPeriod({...invoice,amount_paid:0},trialEnd),null);
+ assert.equal(firstPaidPeriod(invoice,trialEnd-1),null);
+ const sub={id:row.subscription,customer:"cus_friend",status:"active",livemode:false,trial_end:trialEnd,cancel_at_period_end:false,
+   metadata:{job_report_subscriber_id:"friend",purpose:JOB_REPORT_PURPOSE,report_referral:"CODE"}};
+ const people=[{id:"friend",stripe_customer_id:"cus_friend",stripe_subscription_id:row.subscription},{id:"ref",stripe_customer_id:"cus_ref",referral_code:"CODE",status:"canceled",paid_until:null,unsubscribed_at:"2026-10-01"}];
+ let credits=0,refund=0;
+ const states:string[]=[];
+ const ctx={live:false,db:{from(){let id="";return{select(){return this;},eq(k:string,v:string){if(k==="id")id=v;return this;},
+   maybeSingle:async()=>({data:people.find(p=>p.id===id)}),update(v:{state:string}){states.push(v.state);return this;},in:async()=>({})};}},
+   stripe:{subscriptions:{retrieve:async()=>sub},invoices:{retrieve:async()=>invoice},
+    invoicePayments:{async *list(){yield {amount_paid:199,payment:{payment_intent:"pi_friend"}};}},
+    charges:{list:async()=>({data:[{customer:"cus_friend",paid:true,captured:true,amount_captured:199,currency:"usd",amount_refunded:refund}]})},
+    customers:{retrieve:async()=>({livemode:false,metadata:{purpose:JOB_REPORT_PURPOSE,job_report_subscriber_id:"ref"}}),
+      async *listBalanceTransactions(){yield {metadata:{report_reward:row.invoice},amount:-199,currency:"usd",id:"cb_1"};},
+      createBalanceTransaction:async(id:string,args:{amount:number},opts:{idempotencyKey:string})=>{
+        assert.equal(id,"cus_ref");assert.equal(args.amount,-199);assert.equal(opts.idempotencyKey,"report-reward:in_first");credits++;return {id:"cb_1"};
+      }}}} as unknown as ReportContext;
+ await issueReward(ctx,{...row,due_at:new Date(Date.now()+86400000).toISOString()});assert.equal(credits,0);
+ sub.cancel_at_period_end=true;await issueReward(ctx,row);assert.equal(states.at(-1),"ineligible");
+ sub.cancel_at_period_end=false;refund=199;await issueReward(ctx,row);assert.equal(states.at(-1),"ineligible");assert.equal(credits,0);
+ refund=0;await issueReward(ctx,row);assert.equal(states.at(-1),"credited");
+ await issueReward(ctx,{...row,state:"issuing"});assert.equal(credits,1);
+});
+test("first signup requires a card, seven free days and a recurring subscription",async()=>{
+ const h=harness();Object.assign(h.subscriber,{subscription_created:0,stripe_subscription_id:null,status:"pending"});
+ await startReportCheckout(h.ctx,h.subscriber.email);
+ const {args}=h.calls.checkout[0];
+ assert.equal(args.mode,"subscription");assert.equal(args.payment_method_collection,"always");
+ assert.equal(args.subscription_data.trial_period_days,7);assert.deepEqual(args.payment_method_types,["card"]);
+});
+test("trial and fully credited months enable delivery, ordinary unpaid invoices cannot",async()=>{
+ const h=harness();const end=Math.floor(Date.now()/1000)+7*86400;
+ Object.assign(h.subscription,{status:"trialing",trial_end:end});
+ Object.assign(h.subscription.latest_invoice,{amount_paid:0,subtotal:0});
+ await syncReportSubscription(h.ctx,"sub_report");assert.equal(h.calls.sync[0].p_paid_until,new Date(end*1000).toISOString());
+ Object.assign(h.subscription,{status:"active"});await syncReportSubscription(h.ctx,"sub_report");
+ assert.equal(h.calls.sync[1].p_paid_until,null);
+ Object.assign(h.subscription.latest_invoice,{subtotal:199,starting_balance:-199,amount_due:0});
+ await syncReportSubscription(h.ctx,"sub_report");assert.ok(h.calls.sync[2].p_paid_until);
+});
+test("daily HTML and plain text expose only the share code in the public link",()=>{
+ const h=harness(),code="AABBCCDD11223344";
+ const mail=renderReportDelivery({...h.delivery,kind:"report"},code)!;
+ for(const content of [mail.html,mail.text])assert.ok(content.includes("/promote/job-report?ref="+code));
+ assert.ok(mail.html.indexOf(code)<mail.html.indexOf("EOD Technician"));
 });
 test('delivery retries preserve row identity, avoid accepted duplicates, and suppress unpaid/blocked recipients',async()=>{
  const h=harness();let attempts=0;

@@ -70,7 +70,7 @@ export async function requestReportManagement(ctx:ReportContext,email:string) {
   return Boolean(r.data);
 }
 /** Dedicated customer and immutable price prevent a newsletter payment affecting membership. */
-export async function startReportCheckout(ctx:ReportContext,email:string) {
+export async function startReportCheckout(ctx:ReportContext,email:string,referral="") {
   const priceId=process.env.STRIPE_JOB_REPORT_PRICE_ID;
   if(!priceId||!process.env.STRIPE_JOB_REPORT_WEBHOOK_SECRET||process.env.JOB_REPORT_ENABLED!=="true")throw Error("Job Report checkout is not enabled");
   const price=await ctx.stripe.prices.retrieve(priceId);
@@ -82,24 +82,39 @@ export async function startReportCheckout(ctx:ReportContext,email:string) {
     const r=await ctx.db.from("job_report_subscribers").update({stripe_customer_id:customer.id}).eq("id",s.id);checkReportDb(r.error);s={...s,stripe_customer_id:customer.id};
   }
   // Check Stripe, not just the webhook cache, before offering a second subscription.
+  let newSubscriber=!s.subscription_created;
   for await(const sub of ctx.stripe.subscriptions.list({customer:s.stripe_customer_id!,status:"all",limit:100})) {
+    if(sub.metadata.purpose===JOB_REPORT_PURPOSE&&sub.status!=="incomplete_expired")newSubscriber=false;
     if(sub.metadata.purpose===JOB_REPORT_PURPOSE&&!["canceled","incomplete_expired"].includes(sub.status)) {
       await requestReportManagement(ctx,email); return {manage:true};
     }
   }
   if(s.checkout_session_id) {
     const previous=await ctx.stripe.checkout.sessions.retrieve(s.checkout_session_id);
-    if(previous.status==="open"&&previous.url)return {url:previous.url};
-    if(previous.status==="complete"){await requestReportManagement(ctx,email);return {manage:true};}
+    if(previous.status==="open"&&previous.url){
+      if(previous.metadata?.offer==="trial-v1" && (!newSubscriber || (previous.metadata.referral??"")===referral.trim().toUpperCase()))return {url:previous.url};
+      await ctx.stripe.checkout.sessions.expire(previous.id);
+    }
+    if(previous.status==="complete"&&stripeId(previous.subscription)!==s.stripe_subscription_id){await requestReportManagement(ctx,email);return {manage:true};}
     reserved=await ctx.db.rpc("job_report_reserve",{p_email:email,p_live:ctx.live,p_renew:true,p_expected_key:s.checkout_key});checkReportDb(reserved.error);s=reserved.data;
   }
+  const code=referral.trim().toUpperCase();
+  if(newSubscriber && code) {
+    const source=await ctx.db.from("job_report_subscribers").select("id,subscribed_at,risk_hold,stripe_customer_id")
+      .eq("livemode",ctx.live).eq("referral_code",code).maybeSingle();
+    checkReportDb(source.error);
+    // A genuine trial signup can refer even after cancellation. No paid history is required.
+    if(!source.data?.subscribed_at || !source.data.stripe_customer_id || source.data.id===s.id || source.data.risk_hold)return {invalidReferral:true};
+  }
   const suffix=Array.from(createHash("sha256").update(s.checkout_key).digest().subarray(0,8),n=>String.fromCharCode(97+n%26)).join("");
-  const session=await ctx.stripe.checkout.sessions.create({mode:"subscription",customer:s.stripe_customer_id!,client_reference_id:s.id,
+  const session=await ctx.stripe.checkout.sessions.create({mode:"subscription",payment_method_collection:"always",payment_method_types:["card"],customer:s.stripe_customer_id!,client_reference_id:s.id,
     line_items:[{price:priceId,quantity:1}],integration_identifier:`eodhub_job_report_${suffix}`,
-    metadata:{purpose:JOB_REPORT_PURPOSE,job_report_subscriber_id:s.id},subscription_data:{billing_mode:{type:"flexible"},metadata:{purpose:JOB_REPORT_PURPOSE,job_report_subscriber_id:s.id}},
+    metadata:{purpose:JOB_REPORT_PURPOSE,job_report_subscriber_id:s.id,offer:"trial-v1",referral:newSubscriber?code:""},
+    subscription_data:{billing_mode:{type:"flexible"},...(newSubscriber?{trial_period_days:7}:{}),
+      metadata:{purpose:JOB_REPORT_PURPOSE,job_report_subscriber_id:s.id,...(newSubscriber&&code?{report_referral:code}:{})}},
     expires_at:Math.floor(Date.parse((s as ReportSubscriber & {checkout_started_at:string}).checkout_started_at)/1000)+7200,
     success_url:`${reportOrigin()}${JOB_REPORT_PATH}/thanks?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${reportOrigin()}${JOB_REPORT_PATH}?cancelled=1`,
-    custom_text:{submit:{message:"$1.99 USD today and every month until canceled. Expect 4–6 reports most weeks. No reports on days without newly approved jobs. Manage or cancel through the emailed link. Does not include or change EOD-HUB membership access."}},
+    custom_text:{submit:{message:(newSubscriber?"$0 today. Cancel before the seven-day trial ends to avoid a charge. Then $1.99 USD per month until canceled.":"Returning subscription. $1.99 USD today and every month until canceled.")+" Expect 4–6 reports most weeks. No reports on days without newly approved jobs. Manage or cancel through the emailed link. Does not include or change EOD-HUB membership access."}},
   },{idempotencyKey:`job-report-checkout:${s.checkout_key}`});
   if(!session.url||session.livemode!==ctx.live||session.customer!==s.stripe_customer_id)throw Error("Invalid checkout session");
   const r=await ctx.db.from("job_report_subscribers").update({checkout_session_id:session.id}).eq("id",s.id);checkReportDb(r.error);
