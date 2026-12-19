@@ -2,12 +2,16 @@
 
 This branch is for review. No production settings are needed to run the local tests.
 
-## Career Insights preview
+## Release scope
 
-1. Create a dedicated EOD-HUB project at https://platform.openai.com/ and enable API billing. Generate a server-side project key permitted to create Chat Completions. Never put the key in client code, a screenshot, or a chat.
-2. In the Vercel eodhub project, open Settings → Environment Variables. Add OPENAI_API_KEY as sensitive, CAREER_INSIGHTS_ENABLED=true and CAREER_INSIGHTS_MODEL=gpt-4.1-mini. Leave JOB_SCREEN_ENABLED off unless screening is also intended. Leave CAREER_INSIGHTS_PUBLIC off and the include_insights trigger disabled. Redeploy the intended baseline after environment changes. Avoid pointing preview deployments at production data.
-3. The existing worker runs every five minutes, processing at most five requests per invocation. In Admin → Jobs use Generate Career Insight. Inspect each preview for supported qualifications, gaps, and defensible resume examples. Edit and use Save and approve where needed. Some rows become completed automatically, so check all completed rows before enabling report inclusion.
-4. Before public launch, test the email and private link with an isolated subscriber. After approval, enable the include_insights trigger on public.job_report_deliveries in a follow-up migration and set CAREER_INSIGHTS_PUBLIC=true in the intended environment. Redeploy. Only future deliveries pick up the new content. The public setting also changes the signup page and job badges.
+Keep Career Insights settings and its approval workflow unchanged during billing rollout.
+Only approved insights belong in a delivery. Test signup and cancellation independently
+from insight generation. Do not enable job screening.
+
+Codes belong to Job Report subscribers only. Verify the same six-character code appears
+in welcome and daily emails, including during a free trial. Check a direct referral link
+and manual entry with mixed case, spaces or a dash. Verify an abandoned checkout has no
+code. The displayed format is K7M-4TX and the stored format is K7M4TX.
 
 ## Trial and referral verification
 

@@ -33,7 +33,7 @@ export const analysisSchema = z.strictObject({
 });
 export type Guidance = z.infer<typeof guidance>;
 export const disclaimer =
-  "AI-assisted career guidance. Verify all qualification requirements against the original job announcement and only claim experience you actually possess.";
+  "AI generated these suggestions from the best information available to EOD-HUB. They may miss important qualifications or details. Use them as a starting point. They do not replace professional advice. Check the original posting and tailor your résumé with your own experience, specific accomplishments, and measurable results you can verify. We will continue to refine Career Insights.";
 
 export function sections(c: Guidance): [string, string[]][] {
   return [

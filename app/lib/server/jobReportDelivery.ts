@@ -2,7 +2,7 @@ import "server-only";
 import { rewardSweep } from "./jobReportReferrals";
 import { insightLink } from "./insightLink";
 import { Resend } from "resend";
-import { JOB_REPORT_PATH, reportApplicationUrl, reportCutoff, reportEmail, reportEligible, reportEscape, type ReportJob } from "../jobReport";
+import { reportReferralBanner, JOB_REPORT_PATH, reportApplicationUrl, reportCutoff, reportEmail, reportEligible, reportEscape, type ReportJob } from "../jobReport";
 import { cancelReport, syncReportSubscription } from "./jobReportBilling";
 import { checkReportDb, reportOrigin, reportSubscriber, reportTestAllowed, reportToken, type ReportContext } from "./jobReport";
 
@@ -23,7 +23,7 @@ export function renderReportDelivery(row:ReportDelivery,code?:string,trialUntil?
       " to earn a $1.99 credit for each friend who pays $1.99 and stays subscribed through their first paid month. You can start sharing during your trial."
     : "";
   const message=row.kind==="manage"?"Use this private, one-time link within one hour to manage your payment method or cancel future renewals.":trialUntil?`Your seven-day trial is active. Your first $1.99 charge is scheduled for ${new Date(trialUntil).toUTCString()}. Cancel before then to avoid the charge. After that, your subscription renews automatically at $1.99 each month until canceled. Use the link below to manage it.`:"Your $1.99/month Job Report subscription is confirmed. Today’s approved opportunities are sent separately when available. Expect 4–6 reports most weeks, depending on job availability and review activity. No filler emails. This subscription does not include or change EOD-HUB membership access.";
-  return {subject,html:`<main style="font-family:Arial,sans-serif;max-width:620px;margin:32px auto;padding:24px;color:#18241d"><p style="font-weight:bold;color:#153d29">EOD-HUB / THE JOB REPORT</p><h1>${reportEscape(subject)}</h1><p style="line-height:1.6">${message}</p>${share?`<p style="padding:12px;background:#edf5ff;overflow-wrap:anywhere">${reportEscape(share.trim())}</p>`:""}<a href="${reportEscape(link)}">${row.kind==="manage"?"Manage or cancel subscription":"Request a management link"}</a>${row.kind==="welcome"?`<p><a href="${reportEscape(unsub)}">Cancel subscription and stop reports</a></p>`:""}<p style="font-size:12px">EOD-HUB LLC<br>Contact: hello@eod-hub.com</p></main>`,text:`${subject}\n\n${message}${share}\n\n${link}${row.kind==="welcome"?`\nCancel subscription and stop reports: ${unsub}`:""}\n\nEOD-HUB LLC\nContact: hello@eod-hub.com`,headers:undefined};
+  return {subject,html:`<main style="font-family:Arial,sans-serif;max-width:620px;margin:32px auto;padding:24px;color:#18241d"><p style="font-weight:bold;color:#153d29">EOD-HUB / THE JOB REPORT</p><h1>${reportEscape(subject)}</h1><p style="line-height:1.6">${message}</p>${share && code ? reportReferralBanner({code,url:reportOrigin()+JOB_REPORT_PATH+"?ref="+encodeURIComponent(code)}) : ""}<a href="${reportEscape(link)}">${row.kind==="manage"?"Manage or cancel subscription":"Request a management link"}</a>${row.kind==="welcome"?`<p><a href="${reportEscape(unsub)}">Cancel subscription and stop reports</a></p>`:""}<p style="font-size:12px">EOD-HUB LLC<br>Contact: hello@eod-hub.com</p></main>`,text:`${subject}\n\n${message}${share}\n\n${link}${row.kind==="welcome"?`\nCancel subscription and stop reports: ${unsub}`:""}\n\nEOD-HUB LLC\nContact: hello@eod-hub.com`,headers:undefined};
 }
 export async function drainReportDeliveries(ctx:ReportContext,options?:{subscriberId?:string;send?:(row:ReportDelivery,mail:NonNullable<ReturnType<typeof renderReportDelivery>>)=>Promise<{id?:string;error?:string}>;deadlineMs?:number}) {
   const started=Date.now();
@@ -46,7 +46,7 @@ export async function drainReportDeliveries(ctx:ReportContext,options?:{subscrib
       let code:string|undefined,trialUntil:string|null=null;
       if(["report","initial","welcome"].includes(row.kind)) {
         const s=await reportSubscriber(ctx,row.subscriber_id!);
-        code=s?.referral_code;trialUntil=s?.status==="trialing"?s.paid_until:null;
+        code=s?.referral_code??undefined;trialUntil=s?.status==="trialing"?s.paid_until:null;
         if(!s||!reportEligible(s)||s.email!==row.recipient){await update({status:"suppressed",last_error:"No current paid email entitlement",claimed_until:null});continue;}
       }
       const mail=renderReportDelivery(row,code,trialUntil);if(!mail){await update({status:"suppressed",last_error:"No valid application links",claimed_until:null});continue;}

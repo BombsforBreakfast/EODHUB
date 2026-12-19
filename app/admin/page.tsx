@@ -4,7 +4,7 @@ export const dynamic = "force-dynamic";
 
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { InsightPanel, useInsights } from "../components/admin/CareerInsights";
+import { InsightPanel, UpcomingInsights, useInsights } from "../components/admin/CareerInsights";
 import { supabase } from "../lib/lib/supabaseClient";
 import NavBar from "../components/NavBar";
 import NativeDesktopOnlyGate from "../components/native/NativeDesktopOnlyGate";
@@ -4764,6 +4764,7 @@ export default function AdminPage() {
               </button>
               <p style={{ color: t.textMuted, fontSize: 13, margin: "6px 0 0" }}>Scheduled for 8:00 a.m. Eastern. After a late ingest, approve the jobs here, then send any new unsent listings.</p>
             </div>
+            <UpcomingInsights />
             {/* Sub-filter: switch between submission queue and stale-report queue */}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14, alignItems: "center" }}>
               <button
@@ -5131,7 +5132,7 @@ export default function AdminPage() {
                   </div>
                   {job.is_approved ? (insights.isError ? <button onClick={() => insights.refetch()}>Retry loading insights</button> : insights.data && (() => {
                     const row = insights.data.rows.find(r => r.job_id === job.id);
-                    return <InsightPanel key={row?.revision ?? job.id} id={job.id} row={row} enabled={insights.data.enabled} refresh={insights.refetch} />;
+                    return <InsightPanel key={row?.revision ?? job.id} id={job.id} row={row} enabled={insights.data.enabled} />;
                   })()) : <label style={{ display: "block", marginTop: 12, fontSize: 13 }}>
                     <input type="checkbox" disabled={batchActing || actionLoading === job.id} checked={insightIds.has(job.id)} onChange={e => {
                       const next = new Set(insightIds);

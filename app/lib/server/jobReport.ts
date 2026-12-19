@@ -71,6 +71,8 @@ export async function requestReportManagement(ctx:ReportContext,email:string) {
 }
 /** Dedicated customer and immutable price prevent a newsletter payment affecting membership. */
 export async function startReportCheckout(ctx:ReportContext,email:string,referral="") {
+  const code=referral.replace(/[\s-]/g,"").toUpperCase();
+  if(referral.trim() && !/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code))return {invalidReferral:true};
   const priceId=process.env.STRIPE_JOB_REPORT_PRICE_ID;
   if(!priceId||!process.env.STRIPE_JOB_REPORT_WEBHOOK_SECRET||process.env.JOB_REPORT_ENABLED!=="true")throw Error("Job Report checkout is not enabled");
   const price=await ctx.stripe.prices.retrieve(priceId);
@@ -92,13 +94,12 @@ export async function startReportCheckout(ctx:ReportContext,email:string,referra
   if(s.checkout_session_id) {
     const previous=await ctx.stripe.checkout.sessions.retrieve(s.checkout_session_id);
     if(previous.status==="open"&&previous.url){
-      if(previous.metadata?.offer==="trial-v1" && (!newSubscriber || (previous.metadata.referral??"")===referral.trim().toUpperCase()))return {url:previous.url};
+      if(previous.metadata?.offer==="trial-v1" && (!newSubscriber || (previous.metadata.referral??"")===code))return {url:previous.url};
       await ctx.stripe.checkout.sessions.expire(previous.id);
     }
     if(previous.status==="complete"&&stripeId(previous.subscription)!==s.stripe_subscription_id){await requestReportManagement(ctx,email);return {manage:true};}
     reserved=await ctx.db.rpc("job_report_reserve",{p_email:email,p_live:ctx.live,p_renew:true,p_expected_key:s.checkout_key});checkReportDb(reserved.error);s=reserved.data;
   }
-  const code=referral.trim().toUpperCase();
   if(newSubscriber && code) {
     const source=await ctx.db.from("job_report_subscribers").select("id,subscribed_at,risk_hold,stripe_customer_id")
       .eq("livemode",ctx.live).eq("referral_code",code).maybeSingle();

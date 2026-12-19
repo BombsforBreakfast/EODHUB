@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createClient} from "@supabase/supabase-js";
-import {reportEmail} from "../app/lib/jobReport";
+import {reportEmail,reportInsight} from "../app/lib/jobReport";
 import {drainInsights} from "../app/lib/server/careerInsights";
 import {screenable,screenIntake} from "../app/lib/server/screenIntake";
 import {guidance} from "../app/lib/careerInsight";
@@ -18,12 +18,31 @@ test("mail omits malformed insights, escapes completed content and preserves the
  assert.equal(guidance.safeParse({...content,extra:"bad"}).success,false);
  assert.match(render(content).html,/Manage &lt;records&gt;/);
  assert.match(render(content).text,/Reviewed inventory records/);
+ for (const body of [render(content).text, render(content).html]) {
+   assert.match(body, /AI generated these suggestions/);
+   assert.match(body, /do not replace professional advice/);
+   assert.match(body, /measurable results you can verify/);
+ }
+ assert.doesNotMatch(render().html, /AI generated these suggestions/);
  assert.ok(render(content).html.includes(job.applyUrl));
  assert.match(render().html,/padding:24px 12px/);
  assert.match(render(content).html,/padding:14px 6px/);
  assert.match(render(content).html,/padding:12px 10px/);
  assert.equal(render(content).html.match(/<ul/g)?.length,1);
  assert.match(render(content).html,/<b>Civilian:<\/b>/);
+});
+
+test("one footnote follows all insights, including compact links and standalone previews",()=>{
+ const jobs=[{...job,insight:content},{...job,title:"Second listing",insight:content}];
+ for(const link of [undefined,()=> "https://example.org/insight"]){
+   const mail=reportEmail(jobs,"day","manage","unsubscribe",link);
+   for(const body of [mail.html,mail.text]){
+     assert.equal(body.split("* AI generated these suggestions").length,2);
+     assert.ok(body.indexOf("* AI generated")>body.indexOf("Second listing"));
+     assert.match(body,/Career Insight\*/i);
+   }
+ }
+ for(const html of [true,false])assert.match(reportInsight(content,html),/\* AI generated/);
 });
 
 test("intake keeps incomplete and clear matches",()=>{
@@ -62,11 +81,11 @@ test("only one worker claims the request and untrusted text stays out of instruc
   if(url.searchParams.has("started_at"))return Response.json([]);
   if(body.status==="processing"&&status!=="pending")return Response.json([]);
   status=body.status;
-  if(status==="completed")assert.deepEqual(body.content,content);
+  if(status==="requires_review")assert.deepEqual(body.content,content);
   return Response.json({job_id:job.id});
  };
  await Promise.all([drainInsights(db),drainInsights(db)]);
- assert.equal(calls,1);assert.equal(status,"completed");
+ assert.equal(calls,1);assert.equal(status,"requires_review");
  approved=false;status="pending";await drainInsights(db);
  assert.equal(calls,1);assert.equal(status,"failed");
  screen=true;await screenIntake(db);assert.equal(verdict,"unrelated");assert.equal(calls,2);
@@ -128,4 +147,40 @@ test("compact private fallback, bounded dropdowns and scoped signatures",async t
  const bad=await GET(new Request("https://example.org/?job="+job.id+"&delivery="+crypto.randomUUID()+"&sig="+signature));
  assert.equal(bad.status,404);
  assert.equal(bad.headers.get("Cache-Control"),"private, no-store");
+});
+
+test("admin reviews unsent insights and approves or removes only the current revision", async t => {
+ const env={...process.env}, original=global.fetch;
+ t.after(()=>{global.fetch=original; process.env=env;});
+ Object.assign(process.env,{NEXT_PUBLIC_SUPABASE_URL:"https://test.example",NEXT_PUBLIC_SUPABASE_ANON_KEY:"fake",SUPABASE_SERVICE_ROLE_KEY:"fake"});
+ const {NextRequest}=await import("next/server");
+ const {POST}=await import("../app/api/admin/career-insights/route");
+ const id=crypto.randomUUID(),revision=crypto.randomUUID();
+ const calls:string[]=[];
+ global.fetch=async(input,init)=>{
+   const url=new URL(String(input));
+   assert.equal(url.hostname,"test.example");
+   if(url.pathname.includes("/auth/"))return Response.json({id:"admin",aud:"authenticated",role:"authenticated"});
+   if(url.pathname.endsWith("/profiles"))return Response.json([{is_admin:true}]);
+   if(url.pathname.endsWith("/jobs"))return Response.json([{id}]);
+   if(url.pathname.endsWith("/job_report_approvals")){
+     assert.equal(url.searchParams.get("report_id"),"is.null");
+     assert.equal(url.searchParams.get("withdrawn"),"eq.false");
+     return Response.json([{job_id:id,snapshot:{id,title:"Canine"}}]);
+   }
+   assert.ok(url.pathname.endsWith("/career_insights"));
+   if(init?.method==="GET")return Response.json([{job_id:id,revision,content,status:"requires_review"}]);
+   assert.equal(url.searchParams.get("job_id"),"eq."+id);
+   if(url.searchParams.get("revision")!=="eq."+revision)return Response.json({code:"PGRST116",details:"The result contains 0 rows"},{status:406});
+   if(init?.method==="PATCH")assert.equal(JSON.parse(String(init.body)).status,"completed");
+   calls.push(String(init?.method));
+   return Response.json({job_id:id});
+ };
+ const post=(body:object)=>POST(new NextRequest("https://example.org/api/admin/career-insights",{method:"POST",headers:{Authorization:"Bearer test"},body:JSON.stringify(body)}));
+ const upcoming=await post({action:"upcoming"});
+ assert.equal((await upcoming.json()).rows[0].job.title,"Canine");
+ assert.equal((await post({action:"remove",id,revision:crypto.randomUUID()})).status,409);
+ assert.equal((await post({action:"save",id,revision,content})).status,200);
+ assert.equal((await post({action:"remove",id,revision})).status,200);
+ assert.deepEqual(calls,["PATCH","DELETE"]);
 });

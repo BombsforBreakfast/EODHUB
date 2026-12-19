@@ -1,6 +1,45 @@
--- Subscriber codes are public sharing identifiers. They never authorize account actions.
-alter table public.job_report_subscribers add column referral_code text not null
-  default upper(left(replace(gen_random_uuid()::text,'-',''),16)) unique;
+-- Public sharing identifiers belong only to Job Report subscribers.
+-- A noncycling sequence and coprime stride cover 31^6 distinct codes without collisions.
+create sequence job_report_private.referral_number minvalue 0 maxvalue 887503680 start 0 no cycle;
+grant usage on sequence job_report_private.referral_number to service_role;
+create function job_report_private.next_referral_code() returns text
+language plpgsql volatile security invoker set search_path='' as $$
+declare
+  alphabet constant text := '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+  n bigint := (nextval('job_report_private.referral_number') * 48271 + 294831377) % 887503681;
+  result text := '';
+begin
+  for i in 1..6 loop
+    result := substr(alphabet, (n % 31)::int + 1, 1) || result;
+    n := n / 31;
+  end loop;
+  return result;
+end $$;
+revoke all on function job_report_private.next_referral_code() from public,anon,authenticated;
+grant execute on function job_report_private.next_referral_code() to service_role;
+
+alter table public.job_report_subscribers add column referral_code text unique
+  check (referral_code ~ '^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$');
+update public.job_report_subscribers set referral_code=job_report_private.next_referral_code()
+where subscribed_at is not null;
+
+create function job_report_private.assign_referral_code() returns trigger
+language plpgsql security invoker set search_path='' as $$
+begin
+  if tg_op = 'UPDATE' then
+    new.referral_code := old.referral_code;
+  else
+    new.referral_code := null;
+  end if;
+  if new.referral_code is null and new.subscribed_at is not null and new.status in ('trialing','active','past_due') then
+    new.referral_code := job_report_private.next_referral_code();
+  end if;
+  return new;
+end $$;
+revoke all on function job_report_private.assign_referral_code() from public,anon,authenticated;
+grant execute on function job_report_private.assign_referral_code() to service_role;
+create trigger assign_report_referral before insert or update of subscribed_at,status,referral_code
+on public.job_report_subscribers for each row execute function job_report_private.assign_referral_code();
 
 create table public.job_report_referrals (
   referred uuid primary key references public.job_report_subscribers(id),

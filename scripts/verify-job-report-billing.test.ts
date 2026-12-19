@@ -67,7 +67,7 @@ test("portal cancellation and failed Stripe calls both stop queued reports",asyn
 });
 test("a new trial can share immediately even without jobs and the same code appears in the first report",async()=>{
  for(const kind of ["welcome","initial","report"]){
-  const h=harness(),code="09BA32D42EFE7890";
+  const h=harness(),code="Z7Q6XP";
   Object.assign(h.subscriber,{status:"trialing",referral_code:code});
   h.delivery.kind=kind;
   const result=await drainReportDeliveries(h.ctx,{subscriberId:h.subscriber.id,send:async(_,mail)=>{
@@ -83,9 +83,9 @@ test("a trial subscriber can refer a new signup without a previous payment",asyn
  const db={...h.ctx.db,from(table:string){
   const q=lookup(table);return new Proxy(q,{get(t,k){if(k==="select")return ()=>({eq(){return this;},maybeSingle:async()=>({data:friend,error:null})});return Reflect.get(t,k);}});
  }} as unknown as SupabaseClient;
- await startReportCheckout({...h.ctx,db},h.subscriber.email,"aabbccdd11223344");
+ await startReportCheckout({...h.ctx,db},h.subscriber.email,"k7m-4 tx");
  const data=h.calls.checkout[0].args.subscription_data;
- assert.equal(data.trial_period_days,7);assert.equal(data.metadata.report_referral,"AABBCCDD11223344");
+ assert.equal(data.trial_period_days,7);assert.equal(data.metadata.report_referral,"K7M4TX");
 });
 test("one settled first month earns one credit, including recovery after an interrupted write",async()=>{
  const due=Math.floor(Date.now()/1000)-5,trialEnd=due-30*86400;
@@ -135,10 +135,24 @@ test("trial and fully credited months enable delivery, ordinary unpaid invoices 
  await syncReportSubscription(h.ctx,"sub_report");assert.ok(h.calls.sync[2].p_paid_until);
 });
 test("daily HTML and plain text expose only the share code in the public link",()=>{
- const h=harness(),code="AABBCCDD11223344";
+ const h=harness(),code="K7M4TX";
  const mail=renderReportDelivery({...h.delivery,kind:"report"},code)!;
  for(const content of [mail.html,mail.text])assert.ok(content.includes("/promote/job-report?ref="+code));
  assert.ok(mail.html.indexOf(code)<mail.html.indexOf("EOD Technician"));
+ assert.ok(mail.html.includes('href="mailto:?subject='));
+ assert.ok(mail.html.includes('href="https://eod-hub.com/promote/job-report?ref='+code+'"'));
+ assert.ok(mail.text.includes("Your code: K7M-4TX"));
+ assert.ok(mail.text.indexOf(code)<mail.text.indexOf("EOD Technician"));
+ const invite=decodeURIComponent(mail.html.match(/&amp;body=([^"]+)/)![1]);
+ assert.ok(invite.includes("?ref="+code) && invite.includes("signup: K7M-4TX"));
+ assert.doesNotMatch(invite,/unsubscribe|token=|manage\?/);
+});
+test("invalid referral input never starts checkout",async()=>{
+ const h=harness();
+ for(const value of ["K7M4TXX","not a code","---","I0LO12"]){
+   assert.deepEqual(await startReportCheckout(h.ctx,h.subscriber.email,value),{invalidReferral:true});
+ }
+ assert.equal(h.calls.checkout.length,0);
 });
 test('delivery retries preserve row identity, avoid accepted duplicates, and suppress unpaid/blocked recipients',async()=>{
  const h=harness();let attempts=0;
