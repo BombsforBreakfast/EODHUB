@@ -1,8 +1,9 @@
 "use client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { supabase } from "../../lib/lib/supabaseClient";
-import { sections, guidance, type Guidance } from "../../lib/careerInsight";
+import { reportInsight, reportApplicationUrl, type ReportJob } from "../../lib/jobReport";
+import { guidance, type Guidance } from "../../lib/careerInsight";
 
 type Row = {
   job_id: string;
@@ -46,17 +47,70 @@ export function useInsights(
         : false,
   });
 }
+export function UpcomingInsights() {
+  const [open, setOpen] = useState(false);
+  const queue = useQuery<{ rows: (Row & { job: ReportJob })[]; enabled: boolean }>({
+    queryKey: ["admin-career", "upcoming"],
+    queryFn: () => call({ action: "upcoming" }),
+    enabled: open,
+    refetchInterval: open ? 15000 : false,
+  });
+  const rows = queue.data?.rows ?? [];
+  const approved = rows.filter(r => r.status === "completed").length;
+  return (
+    <details onToggle={e => setOpen(e.currentTarget.open)}
+      style={{ margin: "12px 0", padding: 12, border: "1px solid #86998e80", borderRadius: 10 }}>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+        Review Career Insights for the next report
+      </summary>
+      {open && <>
+        <p style={{ fontSize: 13 }}>
+          Approve insights before the report is queued. Jobs still go out without unapproved
+          insights. Changes cannot update emails already queued.
+        </p>
+        <button type="button" disabled={queue.isFetching} onClick={() => void queue.refetch()}>
+          {queue.isFetching ? "Refreshing…" : "Refresh"}
+        </button>
+        {queue.isError ? <p role="alert">Could not load insights. Refresh to retry.</p>
+          : queue.data && <>
+            <span role="status" style={{ marginLeft: 10 }}>
+              {rows.length ? approved + " of " + rows.length + " approved" : "No insights selected for unsent jobs."}
+            </span>
+            {rows.map(row => {
+              const url = reportApplicationUrl(row.job.applyUrl);
+              return (
+                <details key={row.job_id} style={{ marginTop: 12, padding: 12, borderTop: "1px solid #86998e60" }}>
+                  <summary style={{ cursor: "pointer" }}>
+                    <strong>{row.job.title}</strong> · {row.status === "completed" ? "Approved" :
+                      row.status === "requires_review" ? "Needs review" : row.status}
+                  </summary>
+                  <div style={{ fontSize: 14, marginTop: 8 }}>
+                    {[row.job.company, row.job.location].filter(Boolean).join(" · ")}{" "}
+                    {url && <a href={url} target="_blank" rel="noopener noreferrer">Check listing ↗</a>}
+                  </div>
+                  <InsightPanel key={row.revision} id={row.job_id} row={row}
+                    enabled={queue.data?.enabled} expanded />
+                </details>
+              );
+            })}
+          </>}
+      </>}
+    </details>
+  );
+}
+
 export function InsightPanel({
   id,
   row,
-  refresh,
+  expanded = false,
   enabled,
 }: {
   id: string;
   row?: Row;
-  refresh: () => void;
+  expanded?: boolean;
   enabled?: boolean;
 }) {
+  const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [editing, setEditing] = useState(false);
@@ -67,7 +121,7 @@ export function InsightPanel({
       (action === "remove" || action === "regenerate") &&
       !confirm(
         action === "remove"
-          ? "Remove this insight?"
+          ? "Remove this insight from the job and future reports? The job stays listed."
           : "Replace this insight, including manual edits, with a new generation?",
       )
     )
@@ -82,7 +136,7 @@ export function InsightPanel({
         content: draft ? JSON.parse(draft) : undefined,
       });
       setEditing(false);
-      await refresh();
+      await client.invalidateQueries({ queryKey: ["admin-career"] });
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Update failed");
     } finally {
@@ -98,20 +152,11 @@ export function InsightPanel({
       {enabled === false && " · Generation paused"}
       {row?.error && <div role="status">{row.error}</div>}
       {content && (
-        <details>
-          <summary style={{ cursor: "pointer" }}>
-            Preview {row?.status !== "completed" ? "draft" : ""}
-          </summary>
-          {sections(content).map(([title, items]) => (
-            <div key={title}>
-              <b>{title}</b>
-              {items.map((item, i) => (
-                <p key={i} style={{ whiteSpace: "pre-line" }}>
-                  {item}
-                </p>
-              ))}
-            </div>
-          ))}
+        <details open={expanded || undefined}>
+          <summary style={{ cursor: "pointer" }}>Email preview · expanded insight</summary>
+          {/* reportInsight validates the schema and escapes every dynamic field. */}
+          <div style={{ background: "#f5f8f6", padding: "1px 14px 12px", maxWidth: 620, fontFamily: "Arial, sans-serif", fontSize: 16 }}
+            dangerouslySetInnerHTML={{ __html: reportInsight(content, true) }} />
         </details>
       )}
       <fieldset
@@ -124,6 +169,12 @@ export function InsightPanel({
           flexWrap: "wrap",
         }}
       >
+        {content && row?.status === "requires_review" && !editing && (
+          <button type="button" style={{ background: "#153d29", color: "white", padding: "7px 12px", borderRadius: 6 }}
+            onClick={() => void run("save", JSON.stringify(content))}>
+            Approve insight
+          </button>
+        )}
         {!waiting && (
           <button
             type="button"
@@ -134,7 +185,7 @@ export function InsightPanel({
         )}
         {row && (
           <button type="button" onClick={() => run("remove")}>
-            Remove
+            Remove insight
           </button>
         )}
         {content && !waiting && (

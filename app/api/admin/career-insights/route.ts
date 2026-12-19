@@ -16,6 +16,35 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: auth.error }, { status: auth.status });
   const db = auth.admin;
   const body = await req.json().catch(() => null);
+  if (body?.action === "upcoming") {
+    // Use the unsent approval snapshots, independent of the current Jobs page.
+    const rows = [];
+    const unavailable = () =>
+      Response.json({ error: "Could not load upcoming insights." }, { status: 503 });
+    for (let offset = 0; ; offset += 75) {
+      const { data, error } = await db
+        .from("job_report_approvals")
+        .select("job_id,snapshot")
+        .is("report_id", null)
+        .eq("withdrawn", false)
+        .order("approved_at")
+        .order("job_id")
+        .range(offset, offset + 74);
+      if (error) return unavailable();
+      if (!data.length) break;
+      const insights = await db
+        .from("career_insights")
+        .select("job_id,status,error,revision,content,edited_at,attempts")
+        .in("job_id", data.map(item => item.job_id));
+      if (insights.error) return unavailable();
+      for (const item of data) {
+        const row = insights.data.find(r => r.job_id === item.job_id);
+        if (row) rows.push({ ...row, job: item.snapshot });
+      }
+      if (data.length < 75) break;
+    }
+    return Response.json({ rows, enabled: process.env.CAREER_INSIGHTS_ENABLED === "true" });
+  }
   const ids = z.array(z.uuid()).max(100).safeParse(body?.ids);
   if (ids.success) {
     const { data, error } = await db
@@ -70,6 +99,8 @@ export async function POST(req: NextRequest) {
                 }
               : {
                   status: "pending",
+                  content: null,
+                  edited_at: null,
                   revision: crypto.randomUUID(),
                   attempts: 0,
                   error: null,
@@ -82,7 +113,7 @@ export async function POST(req: NextRequest) {
     .eq("revision", revision)
     .select("job_id")
     .maybeSingle();
-  if (error || !data)
+  if (error || data?.job_id !== id)
     return Response.json(
       { error: "Could not update. Refresh and check the latest version." },
       { status: 409 },
