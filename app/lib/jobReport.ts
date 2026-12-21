@@ -101,14 +101,15 @@ export function reportEmail(jobs: ReportJob[], date: string, manageUrl: string, 
     text:`The Job Report by EOD-HUB\n${date}\n\n${referral?`Share the Job Report. Earn a free month.\nFriends get 7 days free. Earn a $1.99 credit for each new subscriber who pays $1.99 and stays through their first paid month.\nYour referral link: ${referral.url}\nYour code: ${referral.code.slice(0,3)}-${referral.code.slice(3)}\n\n`:""}${jobs.map(j=>`${j.title}\n${[j.company,j.location].filter(Boolean).join(" · ")}${reportSalary(j)?`\nSalary: ${reportSalary(j)}`:""}\n${reportExcerpt(j.description)}\n${j.applyUrl}${j.source==="adzuna"?"\nSource: Adzuna — https://www.adzuna.com":""}${disclosure(j,false)}`).join("\n\n")}${compact ? insightFootnote(false) : ""}\n\nManage or cancel: ${manageUrl}\nUnsubscribe and cancel future renewals: ${unsubscribeUrl}\nEOD-HUB LLC\nContact: hello@eod-hub.com`,
   };
 }
-/** Latest 8 a.m. Eastern cutoff, including DST. Repeated sweeps catch delayed runs. */
+const REPORT_HOUR_ET = 7;
+/** Latest 7 a.m. Eastern cutoff, including DST. Repeated sweeps catch delayed runs. */
 export function reportCutoff(now=new Date()) {
   const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",hourCycle:"h23"}).formatToParts(now);
   const value=(type:string)=>parts.find(p=>p.type===type)!.value;
   const date=new Date(`${value("year")}-${value("month")}-${value("day")}T12:00:00Z`);
-  if(Number(value("hour"))<8)date.setUTCDate(date.getUTCDate()-1);
+  if(Number(value("hour"))<REPORT_HOUR_ET)date.setUTCDate(date.getUTCDate()-1);
   const day=date.toISOString().slice(0,10);
   const noon=new Date(`${day}T19:00:00Z`);
   const hour=Number(new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",hour:"2-digit",hourCycle:"h23"}).format(noon));
-  return new Date(noon.getTime()+(8-hour)*3600000);
+  return new Date(noon.getTime()+(REPORT_HOUR_ET-hour)*3600000);
 }

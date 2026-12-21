@@ -6,17 +6,18 @@ test('paid entitlement stops at expiration, cancellation, suppression, or risk h
  assert.ok(reportEligible(s));assert.ok(reportEligible({...s,status:'past_due'}));
  for(const change of [{status:'canceled'},{paid_until:new Date(0).toISOString()},{unsubscribed_at:'now'},{suppressed_at:'now'},{risk_hold:true}])assert.equal(reportEligible({...s,...change}),false);
 });
-test('8 AM Eastern cutoff handles winter, summer, DST transitions and delayed sweeps',()=>{
+test('7 AM Eastern cutoff handles winter, summer, DST transitions and delayed sweeps',()=>{
  for(const [now,cutoff] of [
- ['2026-11-13T12:59:00Z','2026-11-12T13:00:00.000Z'],
- ['2026-11-13T13:00:00Z','2026-11-13T13:00:00.000Z'],
- ['2026-07-10T11:59:00Z','2026-07-09T12:00:00.000Z'],
- ['2026-07-10T12:00:00Z','2026-07-10T12:00:00.000Z'],
- ['2026-03-08T11:59:00Z','2026-03-07T13:00:00.000Z'],
- ['2026-03-08T12:00:00Z','2026-03-08T12:00:00.000Z'],
- ['2026-11-01T12:59:00Z','2026-10-31T12:00:00.000Z'],
- ['2026-11-01T13:00:00Z','2026-11-01T13:00:00.000Z'],
- ['2026-11-13T22:00:00Z','2026-11-13T13:00:00.000Z']
+ ['2026-11-13T11:59:00Z','2026-11-12T12:00:00.000Z'],
+ ['2026-11-13T12:00:00Z','2026-11-13T12:00:00.000Z'],
+ ['2026-07-10T10:59:00Z','2026-07-09T11:00:00.000Z'],
+ ['2026-07-10T11:00:00Z','2026-07-10T11:00:00.000Z'],
+ ['2026-03-08T10:59:00Z','2026-03-07T12:00:00.000Z'],
+ ['2026-03-08T11:00:00Z','2026-03-08T11:00:00.000Z'],
+ ['2026-11-01T11:59:00Z','2026-10-31T11:00:00.000Z'],
+ ['2026-11-01T12:00:00Z','2026-11-01T12:00:00.000Z'],
+ ['2026-12-21T13:00:00Z','2026-12-21T12:00:00.000Z'],
+ ['2026-11-13T22:00:00Z','2026-11-13T12:00:00.000Z']
  ])assert.equal(reportCutoff(new Date(now)).toISOString(),cutoff);
 });
 test('email escapes content, links original listing, includes cancellation and contact only footer',()=>{

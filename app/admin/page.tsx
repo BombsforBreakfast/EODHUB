@@ -4762,7 +4762,7 @@ export default function AdminPage() {
               <button type="button" onClick={() => void sendJobReport()} disabled={reportSending} style={actionBtn("#153d29")}>
                 {reportSending ? "Sending…" : "Send Job Report now"}
               </button>
-              <p style={{ color: t.textMuted, fontSize: 13, margin: "6px 0 0" }}>Scheduled for 8:00 a.m. Eastern. After a late ingest, approve the jobs here, then send any new unsent listings.</p>
+              <p style={{ color: t.textMuted, fontSize: 13, margin: "6px 0 0" }}>Scheduled for 7:00 a.m. Eastern. After a late ingest, approve the jobs here, then send any new unsent listings.</p>
             </div>
             <UpcomingInsights />
             {/* Sub-filter: switch between submission queue and stale-report queue */}
