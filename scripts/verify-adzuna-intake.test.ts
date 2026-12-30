@@ -72,3 +72,47 @@ test("search candidates, analysts and scientists all enter manual review without
     assert.deepEqual(writes.map(row=>row.adzuna_ad_id),["12345","12346","12347"]);
   }finally{globalThis.fetch=oldFetch;names.forEach((n,i)=>{if(saved[i]===undefined)delete process.env[n];else process.env[n]=saved[i]});}
 });
+
+test("partial import logs the failed page and safe reasons, then continues", async (t) => {
+  const env = {
+    ADZUNA_APP_ID: "example", ADZUNA_APP_KEY: "sensitive-marker",
+    NEXT_PUBLIC_SUPABASE_URL: "https://db.example", SUPABASE_SERVICE_ROLE_KEY: "example",
+    CRON_SECRET: "test-secret",
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    t.after(() => {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    });
+    process.env[key] = value;
+  }
+  const warnings: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(args); });
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.hostname === "db.example") return Response.json([]);
+    assert.equal(url.hostname, "api.adzuna.com");
+    requests++;
+    if (requests === 1) throw new DOMException(url.href, "TimeoutError");
+    if (requests === 2) return new Response(url.href, { status: 429 });
+    if (requests === 3) return new Response("sensitive-marker");
+    return Response.json({ count: 0, results: [] });
+  });
+  const response = await GET({
+    headers: new Headers({ Authorization: "Bearer test-secret" }),
+    nextUrl: new URL("https://example.test/api/import-adzuna"),
+  } as unknown as NextRequest);
+  const body = await response.json();
+  assert.ok(requests > 3);
+  assert.equal(body.errors.length, 3);
+  const failures = warnings.filter(([label]) => label === "Adzuna search failed");
+  assert.deepEqual(failures[0]?.[1], {
+    channel: ADZUNA_KEYWORD_CHANNELS[0].id + "@" + ADZUNA_COUNTRIES[0],
+    page: 1, apiCall: 1, reason: "Adzuna timeout (15s)",
+  });
+  assert.match(JSON.stringify(failures[1]), /Adzuna HTTP 429/);
+  assert.match(JSON.stringify(failures[2]), /Invalid Adzuna JSON/);
+  assert.doesNotMatch(JSON.stringify([warnings, body]), /sensitive-marker|app_key|api\.adzuna\.com/);
+});

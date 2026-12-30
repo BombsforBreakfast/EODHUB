@@ -82,9 +82,13 @@ export async function fetchAdzunaJobs(
     const data = await res.json();
     if (!Array.isArray(data?.results)) return { jobs: [], error: "Invalid Adzuna results" };
     return { jobs: data.results as AdzunaApiJob[], count: typeof data.count === "number" ? data.count : undefined };
-  } catch {
-    // Never log a provider URL containing credentials. Continue other channels.
-    return { jobs: [], error: "Adzuna request or response failed" };
+  } catch (error) {
+    // Only return fixed labels. Fetch exceptions can contain the credentialed URL.
+    const reason = error instanceof Error ? error.name : "";
+    if (reason === "TimeoutError") return { jobs: [], error: "Adzuna timeout (15s)" };
+    if (reason === "AbortError") return { jobs: [], error: "Adzuna request aborted" };
+    if (reason === "SyntaxError") return { jobs: [], error: "Invalid Adzuna JSON" };
+    return { jobs: [], error: "Adzuna transport failure" };
   }
 }
 

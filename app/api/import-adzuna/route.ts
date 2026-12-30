@@ -151,18 +151,33 @@ async function runImport() {
   );
 
   const cutoff = jobListingCutoffIso();
-  const { count: purged } = await supabase
+  // Keep raw exceptions, provider URLs and database messages out of runtime logs.
+  function logDatabaseError(stage: string, code?: string, rows?: number) {
+    console.warn("Adzuna database error", {
+      stage, rows, code: code && /^(?:[0-9A-Z]{5}|PGRST[0-9A-Z]{3})$/.test(code) ? code : "unknown",
+    });
+  }
+
+  const { count: purged, error: purgeErr } = await supabase
     .from("jobs")
     .delete({ count: "exact" })
     .eq("source_type", "adzuna")
     .neq("is_rejected", true)
     .lt("created_at", cutoff);
 
+  if (purgeErr) logDatabaseError("retention", purgeErr.code);
+
   const seenAdzunaIds = new Set<string>();
   const candidates: AdzunaCandidate[] = [];
   const errors: string[] = [];
   let skipped = 0;
   let apiCalls = 0;
+
+  function recordSearchError(channel: string, page: number, reason: string) {
+    // The API adapter returns fixed error labels or an HTTP status, never response text.
+    console.warn("Adzuna search failed", { channel, page, apiCall: apiCalls, reason });
+    errors.push("[" + channel + " p" + page + "] " + reason);
+  }
 
   for (const country of ADZUNA_COUNTRIES) {
     const keywordChannels = adzunaKeywordChannelsForCountry(country);
@@ -177,7 +192,7 @@ async function runImport() {
         );
         apiCalls++;
         if (error) {
-          errors.push(`[${channelKey} p${page}] ${error}`);
+          recordSearchError(channelKey, page, error);
           break;
         }
         if (items.length === 0) break;
@@ -207,7 +222,7 @@ async function runImport() {
         );
         apiCalls++;
         if (error) {
-          errors.push(`[${channelKey} p${page}] ${error}`);
+          recordSearchError(channelKey, page, error);
           break;
         }
         if (items.length === 0) break;
@@ -234,7 +249,7 @@ async function runImport() {
         );
         apiCalls++;
         if (error) {
-          errors.push(`[${channelKey} p${page}] ${error}`);
+          recordSearchError(channelKey, page, error);
           break;
         }
         if (items.length === 0) break;
@@ -257,7 +272,10 @@ async function runImport() {
       for (let page = 1; page <= channel.maxPages; page++) {
         const { jobs: items, count, error } = await fetchAdzunaPhrasePage(channel.phrase, page, country);
         apiCalls++;
-        if (error) { errors.push("[" + channelKey + " p" + page + "] " + error); break; }
+        if (error) {
+          recordSearchError(channelKey, page, error);
+          break;
+        }
         for (const job of items) {
           if (considerJob(job, channelKey, country, seenAdzunaIds, candidates) !== "added") skipped++;
         }
@@ -274,6 +292,7 @@ async function runImport() {
   try {
     remembered = await filterRememberedJobs(supabase, candidates, candidate => candidate);
   } catch (error) {
+    logDatabaseError("review memory");
     return NextResponse.json({ stage: "review memory", error: error instanceof Error ? error.message : "Job memory unavailable" }, { status: 503 });
   }
   candidates.splice(0, candidates.length, ...remembered.candidates);
@@ -291,6 +310,7 @@ async function runImport() {
       .eq("source_type", "adzuna")
       .in("adzuna_ad_id", idChunk);
     if (lookupErr) {
+      logDatabaseError("duplicate lookup", lookupErr.code, idChunk.length);
       return NextResponse.json({ stage: "duplicate lookup", error: "Adzuna lookup failed" }, { status: 503 });
     }
     for (const row of data ?? []) {
@@ -360,6 +380,7 @@ async function runImport() {
   for (const insertChunk of chunkArray(inserts, JOB_IMPORT_WRITE_CHUNK)) {
     const { error: insErr } = await supabase.from("jobs").insert(insertChunk);
     if (insErr) {
+      logDatabaseError("insert", insErr.code, insertChunk.length);
       errors.push(`[insert adzuna batch] ${insErr.message}`);
       continue;
     }
@@ -371,6 +392,7 @@ async function runImport() {
       .from("jobs")
       .upsert(updateChunk, { onConflict: "id" });
     if (upErr) {
+      logDatabaseError("update", upErr.code, updateChunk.length);
       errors.push(`[update adzuna batch] ${upErr.message}`);
       refreshed -= updateChunk.length;
     }
