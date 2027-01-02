@@ -1271,7 +1271,7 @@ export default function NavBar() {
                         style={rowStyle}
                       >
                         <HubNavIcon icon={item.icon} />
-                        <span style={{ flex: 1 }}>{item.label}</span>
+                        <span style={{ flex: 1 }}>{item.label === "Businesses/Orgs" ? <>Businesses/<wbr />Orgs</> : item.label}</span>
                         {comingSoonBadge}
                         {item.badge > 0 && badge(item.badge)}
                       </a>
