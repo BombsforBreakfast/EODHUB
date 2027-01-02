@@ -1175,6 +1175,7 @@ export default function NavBar() {
                       ? [{ label: "Hub contributions", href: "/admin/hub-support", icon: Shield, badge: 0, onNav: null as (() => Promise<void>) | null }]
                       : []),
                     { label: "Sidebars", href: "/sidebar", icon: MessageSquare, badge: 0, onNav: null },
+                    { label: "EOD-Merch", href: "https://www.brandedapparelcompany.com/collections/explosive-ordnance-disposal-eod-collection", icon: ShoppingBag, badge: 0, onNav: null, merch: true as const },
                     ...(hideDesktopOnlyHubLinks && showAtlwHotlineNav
                       ? [{ label: "ATLW Hotline", href: "", icon: Phone, badge: 0, onNav: null as (() => Promise<void>) | null, hotline: true as const }]
                       : []),
@@ -1198,10 +1199,11 @@ export default function NavBar() {
                     ) : null;
 
                     const rowStyle: React.CSSProperties = {
+                      overflowWrap: "anywhere",
                       display: "flex",
                       alignItems: "center",
                       gap: 10,
-                      padding: "11px 14px",
+                      padding: "11px clamp(6px, 20vw - 58px, 14px)",
                       borderRadius: 10,
                       border: `1px solid ${t.border}`,
                       textDecoration: "none",
@@ -1222,6 +1224,30 @@ export default function NavBar() {
                           <span style={{ flex: 1 }}>{item.label}</span>
                           {comingSoonBadge}
                         </div>
+                      );
+                    }
+
+                    if ("merch" in item && item.merch) {
+                      return (
+                        <a
+                          key={item.label}
+                          href={item.href}
+                          target="_blank"
+                          rel="noopener"
+                          aria-label={`EOD-Merch — hats and patches (opens in ${isNativeApp() ? "browser" : "a new tab"})`}
+                          onClick={(e) => {
+                            setShowHub(false);
+                            if (isNativeApp()) {
+                              // NativeShellBridge opens external windows in the Capacitor browser.
+                              e.preventDefault();
+                              window.open(item.href, "_blank", "noopener");
+                            }
+                          }}
+                          style={{ ...rowStyle, background: "#E5C396", borderColor: "#E5C396", color: "#121212" }}
+                        >
+                          <HubNavIcon icon={item.icon} />
+                          <span>{item.label}</span>
+                        </a>
                       );
                     }
 
